@@ -1,0 +1,83 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>研究回放 · FinResearch</title>
+<link rel="stylesheet" href="board.css"><header><div class="brand"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#24594b"/><path d="M8 22V10h16M9 15h10M14 22v-5" stroke="#e1f3db" stroke-width="2.5" fill="none"/></svg>FinResearch</div><span class="slash">/</span><span>研究工作台</span><div class="topright"><i></i>本地归档</div></header>
+<main><div class="titlebar"><div><h1 id="page-title">研究回放</h1><p id="question">北方华创 <span>002371.SZ</span><b>·</b> 收入与经营现金流匹配性核查</p></div><div class="title-actions"><label class="runpick">运行记录 <select id="run" disabled></select></label><button id="new-run" class="primary" hidden>新建研究</button></div></div>
+<p id="notice" class="notice" role="status" hidden></p>
+<div id="running" class="running" hidden>
+  <div class="running-message"><output id="running-status" role="status"></output><span id="elapsed"></span></div>
+  <div><button id="follow">跟随进度</button><button id="cancel-run">停止研究</button><button id="recover-run" hidden>恢复已保存回执</button></div>
+</div>
+<div id="boot" class="boot">
+  <div class="boot-diagram" aria-hidden="true"><i></i><i></i><i></i></div>
+  <p id="boot-message" role="status">正在读取本地研究归档…</p>
+  <button id="retry" hidden>重新读取</button>
+  <noscript>请启用 JavaScript 查看交互白板。</noscript>
+</div>
+<div class="workspace" id="workspace" hidden aria-busy="true"><section class="board" aria-label="工作流程白板"><div class="boardtop"><h2>流程白板</h2><div class="legend"><i></i>主流程 <i class="alt"></i>补查路径</div><button id="fit" aria-pressed="false" title="将全部节点纳入视图">适应画布</button></div>
+<div class="scroll" id="scroll"><svg id="graph" viewBox="0 0 840 440" aria-label="研究流程节点图，可通过 Tab 和回车选择节点"><defs><pattern id="dot" width="15" height="15" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".85" fill="#cdd6cb"/></pattern><marker id="arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="m1 1 5 3-5 3" fill="none" stroke="#83998d" stroke-width="1.5"/></marker><marker id="looparrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="m1 1 5 3-5 3" fill="none" stroke="#a3783e" stroke-width="1.5"/></marker></defs><rect width="840" height="440" fill="url(#dot)"/><g id="links"></g><g id="edgelabels"></g><g id="nodes"></g></svg></div>
+<div class="player"><div class="playrow"><button id="play" class="primary">播放本次路径</button><button id="prev" aria-label="上一步">上一步</button><button id="next" aria-label="下一步">下一步</button><output id="step"></output></div><input id="timeline" type="range" aria-label="运行回放进度" min="0" step="1"><div class="timelinefoot"><span>问题与规划</span><span id="ending"></span></div></div></section>
+<aside aria-label="节点详情"><div class="inspectorhead"><h2>节点详情</h2><button id="back">返回画布</button><span id="context"></span></div>
+<div class="inspect"><div class="inspect-nav"><div class="kind" id="kind"></div><h3 id="name" tabindex="-1"></h3>
+<label id="version-label" hidden>结果版本 <select id="version"></select></label>
+<div id="tabs" role="group" aria-label="详情视图"><button id="result" aria-controls="detail">本步结果</button><button id="items" aria-controls="detail">明细</button><button id="history" aria-controls="detail">历史</button></div></div>
+<div id="detail"></div></div></aside></div>
+<footer><span id="origin"></span><span id="stats"></span></footer></main>
+<dialog id="artifact" aria-labelledby="artifact-title">
+  <form method="dialog" class="dialog-head"><h2 id="artifact-title"></h2><button>关闭</button></form>
+  <div id="artifact-content"></div>
+</dialog>
+<dialog id="new-research" aria-labelledby="new-research-title">
+  <form id="research-form">
+    <div class="dialog-head"><h2 id="new-research-title">新建研究</h2><button type="button" id="close-new">关闭</button></div>
+    <div class="research-options">
+      <div><strong>北方华创 · 收入与经营现金流匹配性核查</strong><p>002371.SZ · 2023–2024 年 · 年报披露七问</p></div>
+      <label>执行方式
+        <select id="execution-mode"><option value="offline">离线工程回放</option><option value="offline-supplement">离线工程回放 · 包含补查</option></select>
+      </label>
+      <div id="subscription-grant" class="subscription-grant" hidden>
+        <strong id="subscription-model"></strong>
+        <p id="subscription-limits"></p>
+        <p id="subscription-reference"></p>
+        <label class="grant-check"><input id="authorize-run" type="checkbox">我授权本次任务使用所选订阅渠道和上述限额。</label>
+      </div>
+      <p id="start-error" role="alert" hidden></p>
+      <button type="submit" id="start-research" class="primary">开始研究</button>
+    </div>
+  </form>
+</dialog>
+<script>
+function loadAsset(file) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = file;
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.append(script);
+  });
+}
+async function startBoard() {
+  const workspace = document.getElementById('workspace');
+  try {
+    if (location.protocol === 'file:') {
+      await loadAsset('snapshots.js');
+    } else {
+      await loadAsset('workbench.js');
+      await openWorkbench();
+    }
+    await loadAsset('board.js');
+    if (workspace.dataset.ready !== 'true') throw new Error('Board initialization failed');
+    workspace.hidden = !document.getElementById('run').options.length;
+    document.getElementById('boot').hidden = !workspace.hidden;
+    if (workspace.hidden) document.getElementById('boot-message').textContent = '还没有研究记录。';
+    document.getElementById('run').disabled = workspace.hidden;
+  } catch (error) {
+    document.getElementById('boot').classList.add('failed');
+    document.getElementById('boot-message').textContent = error instanceof Error ? error.message : '无法加载白板资源，请重新读取。';
+    const retry = document.getElementById('retry');
+    retry.hidden = false;
+    retry.onclick = () => location.reload();
+  } finally {
+    workspace.setAttribute('aria-busy', 'false');
+  }
+}
+startBoard();
+</script></html>

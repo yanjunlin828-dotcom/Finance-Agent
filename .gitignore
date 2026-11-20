@@ -15,3 +15,14 @@ node_modules/
 *.sqlite-wal
 *.sqlite-shm
 *.lock
+
+# Local project state and historical artefacts
+/.runtime/
+/.aoci/
+/.codex/
+/data/
+/models/
+/archive/
+/docs/reviews/
+/docs/snapshots/
+/docs/designs/context_pipeline/workflow-board/snapshots.js

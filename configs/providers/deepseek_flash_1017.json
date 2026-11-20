@@ -1,0 +1,20 @@
+{
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "base_url": "https://api.deepseek.com",
+  "credential_environment_variable": "DEEPSEEK_API_KEY",
+  "execution_mode": "LIVE",
+  "currency_policy": "TRACK_ONLY_USER_AUTHORIZED",
+  "approved_external_data_scope": "PUBLIC_LOCKED_ANNUAL_REPORTS_AND_RESEARCH_QUESTION",
+  "authorization": "2026-10-24用户要求接入DeepSeek-V4.1-Flash-1017；每个真实任务另需显式有限金额和调用授权",
+  "single_call_timeout_seconds": 600,
+  "maximum_wire_utf8_bytes": 850000,
+  "thinking_mode": "disabled",
+  "reasoning_effort": "low",
+  "maximum_output_tokens": {"PLANNER": 32768, "ANALYSIS": 65536, "WRITER": 65536},
+  "input_usd_per_million_tokens": "0.30",
+  "output_usd_per_million_tokens": "1.20",
+  "pricing_source": "https://api-docs.deepseek.com/quick_start/pricing/",
+  "pricing_checked_at": "2026-10-24",
+  "cost_method": "CONSERVATIVE_PEAK_ALL_INPUT_CACHE_MISS_NOT_BILL"
+}

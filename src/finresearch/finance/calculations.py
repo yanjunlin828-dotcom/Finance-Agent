@@ -92,6 +92,14 @@ def _annual(item: MetricObservation) -> bool:
     return (item.period_start, item.period_end) == (date(item.fiscal_year, 1, 1), date(item.fiscal_year, 12, 31))
 
 
+def _check_standard_unit(checks, first, second):
+    # Values are already normalized by their metric definitions. The formula
+    # must not infer a conversion between different canonical units. Preserve
+    # historical result hashes for the already valid same-unit input domain.
+    if not _missing([first, second]) and first.standard_unit != second.standard_unit:
+        checks.append(_check('same_standard_unit', False, second.standard_unit, first.standard_unit))
+
+
 def calculate_growth(current: MetricObservation, previous: MetricObservation) -> CalculationResult:
     """计算相邻期间增长率；负基数不输出常规百分比。"""
 
@@ -107,6 +115,7 @@ def calculate_growth(current: MetricObservation, previous: MetricObservation) ->
         _check("complete_previous_year", _annual(previous), True, _annual(previous)),
     ]
     inputs = [current, previous]
+    _check_standard_unit(checks, current, previous)
     if _missing(inputs):
         return _make_result("period_growth_v1", "(current - previous) / abs(previous)", inputs, "MISSING_INPUT", None, "RATIO", checks, ["至少一个输入不是已观察值"])
     if not all(item.passed for item in checks):
@@ -133,6 +142,7 @@ def calculate_flow_ratio(numerator: MetricObservation, denominator: MetricObserv
         _check("complete_years", _annual(numerator) and _annual(denominator), True, _annual(numerator) and _annual(denominator)),
     ]
     inputs = [numerator, denominator]
+    _check_standard_unit(checks, numerator, denominator)
     if _missing(inputs):
         return _make_result("flow_to_flow_ratio_v1", "numerator / denominator", inputs, "MISSING_INPUT", None, "RATIO", checks, ["至少一个输入不是已观察值"])
     if not all(item.passed for item in checks):
@@ -157,6 +167,7 @@ def calculate_stock_to_flow(stock: MetricObservation, flow: MetricObservation) -
         _check("complete_years", _annual(stock) and _annual(flow), True, _annual(stock) and _annual(flow)),
     ]
     inputs = [stock, flow]
+    _check_standard_unit(checks, stock, flow)
     if _missing(inputs):
         return _make_result("stock_to_flow_ratio_v1", "ending_stock / period_flow", inputs, "MISSING_INPUT", None, "RATIO", checks, ["至少一个输入不是已观察值"])
     if not all(item.passed for item in checks):

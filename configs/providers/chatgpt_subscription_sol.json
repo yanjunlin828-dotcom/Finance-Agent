@@ -1,0 +1,14 @@
+{
+  "version": "FINRESEARCH_CHATGPT_SUBSCRIPTION_1",
+  "provider": "chatgpt_subscription",
+  "base_url": "https://api.openai.com/v1",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "low",
+  "single_call_timeout_seconds": 600,
+  "maximum_wire_utf8_bytes": 850000,
+  "maximum_stream_utf8_bytes": 128000000,
+  "maximum_event_utf8_bytes": 4000000,
+  "maximum_stream_events": 300000,
+  "credential_storage": "WINDOWS_CURRENT_USER_DPAPI",
+  "server_output_token_limit": "UNAVAILABLE_ON_SUBSCRIPTION_ROUTE"
+}

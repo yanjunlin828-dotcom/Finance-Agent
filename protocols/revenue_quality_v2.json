@@ -1,0 +1,48 @@
+{
+  "protocol_id": "revenue_quality_v2",
+  "version": "2.0.0",
+  "workflow": "UNIFIED_V2",
+  "status": "U0_CONTRACT_ONLY_NOT_END_TO_END_RELEASED",
+  "companies": ["002371.SZ", "688072.SH", "688082.SH"],
+  "fiscal_years": [2023, 2024],
+  "as_of": "2025-04-30",
+  "metric_dictionary": "configs/s2/metric_dictionary.json",
+  "formula_version": "1.1.0",
+  "formulas": {
+    "period_growth_v1": ["same_metric_2023", "same_metric_2024"],
+    "flow_to_flow_ratio_v1": ["operating_cash_flow_net", "revenue"],
+    "stock_to_flow_ratio_v1": ["accounts_receivable", "revenue"],
+    "growth_gap_pp_v1": ["period_growth_v1_of_revenue", "period_growth_v1_of_operating_cash_flow_net"]
+  },
+  "calculation_slots_per_company": {
+    "revenue_growth": {"formula": "period_growth_v1", "inputs": ["revenue_2024", "revenue_2023"]},
+    "operating_cash_flow_net_growth": {"formula": "period_growth_v1", "inputs": ["operating_cash_flow_net_2024", "operating_cash_flow_net_2023"]},
+    "accounts_receivable_growth": {"formula": "period_growth_v1", "inputs": ["accounts_receivable_2024", "accounts_receivable_2023"]},
+    "ocf_revenue_ratio_2023": {"formula": "flow_to_flow_ratio_v1", "inputs": ["operating_cash_flow_net_2023", "revenue_2023"]},
+    "ocf_revenue_ratio_2024": {"formula": "flow_to_flow_ratio_v1", "inputs": ["operating_cash_flow_net_2024", "revenue_2024"]},
+    "ar_revenue_ratio_2023": {"formula": "stock_to_flow_ratio_v1", "inputs": ["accounts_receivable_2023", "revenue_2023"]},
+    "ar_revenue_ratio_2024": {"formula": "stock_to_flow_ratio_v1", "inputs": ["accounts_receivable_2024", "revenue_2024"]},
+    "revenue_ocf_growth_gap_pp": {"formula": "growth_gap_pp_v1", "inputs": ["revenue_growth", "operating_cash_flow_net_growth"]}
+  },
+  "question_calculation_slots": {
+    "FULL_COMPARISON": ["revenue_growth", "operating_cash_flow_net_growth", "accounts_receivable_growth", "ocf_revenue_ratio_2023", "ocf_revenue_ratio_2024", "ar_revenue_ratio_2023", "ar_revenue_ratio_2024", "revenue_ocf_growth_gap_pp"],
+    "REVENUE_CHANGE": ["revenue_growth"],
+    "CASH_MATCHING": ["revenue_growth", "operating_cash_flow_net_growth", "ocf_revenue_ratio_2023", "ocf_revenue_ratio_2024", "revenue_ocf_growth_gap_pp"],
+    "RECEIVABLE_RELATION": ["revenue_growth", "accounts_receivable_growth", "ar_revenue_ratio_2023", "ar_revenue_ratio_2024"],
+    "DISCLOSURE_CONTEXT": []
+  },
+  "question_dependencies": {
+    "FULL_COMPARISON": ["revenue", "operating_cash_flow_net", "accounts_receivable", "company_business_background"],
+    "REVENUE_CHANGE": ["revenue", "company_business_background"],
+    "CASH_MATCHING": ["revenue", "operating_cash_flow_net", "cash_explanation"],
+    "RECEIVABLE_RELATION": ["revenue", "accounts_receivable", "receivable_risk_disclosure"],
+    "DISCLOSURE_CONTEXT": ["company_business_background", "registered_text_evidence"]
+  },
+  "full_comparison_observations": 18,
+  "full_comparison_calculation_slots": 24,
+  "tools": ["REGISTERED_METRIC", "REGISTERED_CALCULATION", "CORPUS_SEARCH", "REGISTERED_EXCERPT", "REQUEST_INPUT"],
+  "limits": ["Company disclosure is attributed, not independent causal proof.", "Negative bases do not imply ordinary percentage growth.", "Receivables/revenue is not receivables turnover.", "No fraud conclusions, trading advice, external URLs, arbitrary fields or formulas."],
+  "engineering_limit_source": "22_优化架构与分阶段AI执行计划_20261001.md section 6; existing S5/S6 conservative candidate ceilings",
+  "eval_groups": ["DEVELOPMENT", "FROZEN_HOLDOUT", "REPLAY_REGRESSION"],
+  "holdout_policy": "No development from holdout answers; replay is not independent quality evidence."
+}
