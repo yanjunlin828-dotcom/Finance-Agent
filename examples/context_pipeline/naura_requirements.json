@@ -1,0 +1,355 @@
+[
+  {
+    "requirement_id": "review-i0",
+    "company_id": "002371.SZ",
+    "item_id": "i0",
+    "facets": [
+      {
+        "facet_id": "income-values-context",
+        "description": "合并利润表表名、元、2024/2023列及营业收入行",
+        "scope_kind": "TABLE_CONTEXT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 95,
+              "line_start": 29,
+              "line_end": 33
+            }
+          ]
+        ]
+      },
+      {
+        "facet_id": "ocf-values-context",
+        "description": "合并现金流量表表名、元、两年列及经营净额",
+        "scope_kind": "TABLE_CONTEXT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 99,
+              "line_start": 2,
+              "line_end": 31
+            }
+          ]
+        ]
+      }
+    ],
+    "confirmed": true,
+    "authority": "DEVELOPMENT_REVIEW",
+    "required_calculation_slots": [
+      "revenue_growth",
+      "operating_cash_flow_net_growth",
+      "ocf_revenue_ratio_2023",
+      "ocf_revenue_ratio_2024",
+      "revenue_ocf_growth_gap_pp"
+    ],
+    "assertion_ceiling": "登记口径内描述收入与经营净现金流的增速背离、年度比率下降；不认证因果。"
+  },
+  {
+    "requirement_id": "review-i1",
+    "company_id": "002371.SZ",
+    "item_id": "i1",
+    "facets": [
+      {
+        "facet_id": "ocf-table",
+        "description": "经营现金流入、流出及净额两年对比",
+        "scope_kind": "TABLE_CONTEXT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 31,
+              "line_start": 18,
+              "line_end": 25
+            }
+          ]
+        ]
+      },
+      {
+        "facet_id": "company-explanations",
+        "description": "经营流入、流出和净额变动的公司解释1—3项",
+        "scope_kind": "FACT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 31,
+              "line_start": 37,
+              "line_end": 44
+            }
+          ]
+        ]
+      },
+      {
+        "facet_id": "reported-payment-context",
+        "description": "已经交付的报表采购支付及其他经营流出背景",
+        "scope_kind": "TABLE_CONTEXT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 99,
+              "line_start": 2,
+              "line_end": 31
+            }
+          ]
+        ]
+      }
+    ],
+    "confirmed": true,
+    "authority": "DEVELOPMENT_REVIEW",
+    "required_calculation_slots": [],
+    "assertion_ceiling": "归属公司解释，并描述其与报表方向一致；不能升级为独立确认的唯一经营机制。"
+  },
+  {
+    "requirement_id": "review-i2",
+    "company_id": "002371.SZ",
+    "item_id": "i2",
+    "facets": [
+      {
+        "facet_id": "purchase-cash-flow",
+        "description": "合并现金流量表采购支付两期数、列头及其他经营支出背景",
+        "scope_kind": "TABLE_CONTEXT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 99,
+              "line_start": 2,
+              "line_end": 31
+            }
+          ]
+        ]
+      },
+      {
+        "facet_id": "purchase-attribution",
+        "description": "采购、人工及净额下降的公司归因",
+        "scope_kind": "FACT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 31,
+              "line_start": 41,
+              "line_end": 44
+            }
+          ]
+        ]
+      }
+    ],
+    "confirmed": true,
+    "authority": "DEVELOPMENT_REVIEW",
+    "required_calculation_slots": [],
+    "assertion_ceiling": "描述已披露的采购支付增加及公司解释；付款机制和独立贡献保持未验证。"
+  },
+  {
+    "requirement_id": "review-i3",
+    "company_id": "002371.SZ",
+    "item_id": "i3",
+    "facets": [
+      {
+        "facet_id": "contract-liability-note",
+        "description": "39合同负债：标题、单位、期末期初、销售合同余额及末尾空标题",
+        "scope_kind": "CLOSED_NOTE",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 156,
+              "line_start": 23,
+              "line_end": 28
+            }
+          ]
+        ]
+      },
+      {
+        "facet_id": "advance-explanation-and-denominator",
+        "description": "重大变动表头及合同负债行的客户预付款解释；百分比列是总资产占比",
+        "scope_kind": "TABLE_CONTEXT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 32,
+              "line_start": 19,
+              "line_end": 25
+            },
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 32,
+              "line_start": 36,
+              "line_end": 42
+            }
+          ]
+        ]
+      },
+      {
+        "facet_id": "lease-advance-distinction",
+        "description": "38预收款项实际列示租赁，不能混作设备销售客户预付款",
+        "scope_kind": "COUNTEREVIDENCE",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 156,
+              "line_start": 12,
+              "line_end": 22
+            }
+          ]
+        ]
+      }
+    ],
+    "confirmed": true,
+    "authority": "DEVELOPMENT_REVIEW",
+    "required_calculation_slots": [],
+    "assertion_ceiling": "描述合同负债余额下降及公司归属解释，保留现金流入和确认时点未逐笔拆解的局限。"
+  },
+  {
+    "requirement_id": "review-i4",
+    "company_id": "002371.SZ",
+    "item_id": "i4",
+    "facets": [
+      {
+        "facet_id": "payables-note",
+        "description": "36应付账款完整范围：款项列示及超过一年或逾期的重要项目",
+        "scope_kind": "CLOSED_NOTE",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 155,
+              "line_start": 6,
+              "line_end": 22
+            }
+          ]
+        ]
+      }
+    ],
+    "confirmed": true,
+    "authority": "DEVELOPMENT_REVIEW",
+    "required_calculation_slots": [],
+    "assertion_ceiling": "描述余额和原文指定的重要项目；全体账龄与付款周期不能由本附注独立推出。"
+  },
+  {
+    "requirement_id": "review-i5",
+    "company_id": "002371.SZ",
+    "item_id": "i5",
+    "facets": [
+      {
+        "facet_id": "prepayment-closed-note",
+        "description": "9预付款项跨p140—141到10存货之前，包括账龄、重要未结算、第三户及前五名",
+        "scope_kind": "CLOSED_NOTE",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 140,
+              "line_start": 27,
+              "line_end": 42
+            },
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 141,
+              "line_start": 1,
+              "line_end": 7
+            }
+          ]
+        ]
+      }
+    ],
+    "confirmed": true,
+    "authority": "DEVELOPMENT_REVIEW",
+    "required_calculation_slots": [],
+    "assertion_ceiling": "描述完整附注实际披露的余额、账龄、未结算原因及集中度，现金支付及机制保持限定。"
+  },
+  {
+    "requirement_id": "review-i6",
+    "company_id": "002371.SZ",
+    "item_id": "i6",
+    "facets": [
+      {
+        "facet_id": "revenue-kam-context-and-response",
+        "description": "关键事项整体审计边界、收入事项描述和五项程序，到第二个关键事项之前",
+        "scope_kind": "CLOSED_NOTE",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": true,
+        "activation_condition": null,
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 87,
+              "line_start": 22,
+              "line_end": 29
+            },
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 88,
+              "line_start": 1,
+              "line_end": 15
+            }
+          ]
+        ]
+      },
+      {
+        "facet_id": "conditional-revenue-policy",
+        "description": "37收入的一般和分业务确认政策，仅用于有相应表述时",
+        "scope_kind": "FACT",
+        "boundary_authority": "DEVELOPMENT_REVIEW",
+        "mandatory": false,
+        "activation_condition": "若回答扩展陈述公司的具体收入确认政策，必须另行采用本范围；审计程序不能替代公司政策来源。",
+        "alternatives": [
+          [
+            {
+              "document_id": "cninfo-002371-2024-ar-1223309278",
+              "pdf_page": 126,
+              "line_start": 3,
+              "line_end": 28
+            }
+          ]
+        ]
+      }
+    ],
+    "confirmed": true,
+    "authority": "DEVELOPMENT_REVIEW",
+    "required_calculation_slots": [],
+    "assertion_ceiling": "准确复述审计师披露的事项、五项程序及整体审计边界；不能升级为研究助手独立验证经营机制。"
+  }
+]

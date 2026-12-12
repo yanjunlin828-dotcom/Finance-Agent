@@ -1,0 +1,8 @@
+{
+  "schema_version": 2,
+  "maximum_initial_actions": 51,
+  "maximum_initial_text_queries_per_company": 3,
+  "maximum_pages_per_expansion": 2,
+  "derivation": "3 companies * 3 metrics * 2 fiscal years + 3 companies * 8 registered calculation slots + 3 companies * 3 text queries = 51. Incremental ceiling comes from runtime.maximum_actions=6; duplicate signatures consume no additional action. Read byte upper bound is (51+6)*sum(10 largest locked pages), where BM25 TopK=5 can each attach one adjacent page.",
+  "limit_type": "ENGINEERING_ENVELOPE_NOT_FINANCIAL_THRESHOLD"
+}

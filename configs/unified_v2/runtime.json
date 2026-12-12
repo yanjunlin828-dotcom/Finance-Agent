@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "live_enabled": false,
+  "execution_mode": "OFFLINE_FIXTURE",
+  "currency_limit": null,
+  "writer_reserved_cost": null,
+  "maximum_message_utf8_bytes": null,
+  "maximum_context_utf8_bytes": null,
+  "read_only_maximum_attempts": 2,
+  "model_maximum_attempts": 1,
+  "maximum_rounds": 3,
+  "maximum_actions_per_batch": 2,
+  "maximum_actions": 6,
+  "maximum_no_progress_batches": 2
+}

@@ -48,6 +48,13 @@ class MetricEvidenceRef(BaseModel):
     source_label: str = Field(min_length=2)
 
 
+class StatementEvidenceRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    evidence_id: str = Field(min_length=12)
+    json_pointer: Literal["/data/0/OPERATE_INCOME"]
+    source_label: str = Field(min_length=2)
+
+
 class MetricObservationSeed(BaseModel):
     """人工或来源复核后的观察种子，稳定ID和标准值由程序生成。"""
 
@@ -70,8 +77,8 @@ class MetricObservationSeed(BaseModel):
     document_id: str
     document_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     document_published_on: date
-    evidence_refs: list[MetricEvidenceRef]
-    extraction_method: Literal["MANUAL_CURATED_FROM_S1_EVIDENCE", "TABLE_EXTRACTED"]
+    evidence_refs: list[MetricEvidenceRef | StatementEvidenceRef]
+    extraction_method: Literal["MANUAL_CURATED_FROM_S1_EVIDENCE", "TABLE_EXTRACTED", "STRUCTURED_API"]
     review_status: Literal["HUMAN_VERIFIED", "SOURCE_CHECKED", "DRAFT"]
     review_note: str
     observation_version: int = Field(gt=0)
@@ -79,6 +86,9 @@ class MetricObservationSeed(BaseModel):
 
     @model_validator(mode="after")
     def validate_period_and_value(self) -> "MetricObservationSeed":
+        if any(isinstance(ref, StatementEvidenceRef) != (self.extraction_method == "STRUCTURED_API")
+               for ref in self.evidence_refs):
+            raise ValueError("Evidence coordinates do not match the extraction method")
         if self.period_kind == "FLOW":
             if self.period_start is None or self.period_end is None or self.observed_at is not None:
                 raise ValueError("FLOW必须提供period_start/period_end且不得提供observed_at")
@@ -126,6 +136,10 @@ class ComparabilityCheck(BaseModel):
     actual: str | None = None
 
 
+CalculationUnit = Literal["RATIO", "PERCENTAGE_POINT", "CNY_YUAN"]
+CALCULATION_FORMATS = {"RATIO": "RATIO_PERCENT", "PERCENTAGE_POINT": "PERCENTAGE_POINT", "CNY_YUAN": "AMOUNT_CNY"}
+
+
 class CalculationResult(BaseModel):
     """确定性公式输出；无效状态不得携带数值。"""
 
@@ -133,7 +147,7 @@ class CalculationResult(BaseModel):
 
     calculation_id: str
     formula_id: Literal[
-        "period_growth_v1", "flow_to_flow_ratio_v1", "stock_to_flow_ratio_v1", "growth_gap_pp_v1"
+        "period_growth_v1", "period_difference_v1", "flow_to_flow_ratio_v1", "stock_to_flow_ratio_v1", "growth_gap_pp_v1"
     ]
     formula_version: Literal["1.0.0", "1.1.0"]
     # Legacy records remain readable but lack a usable calculation context.
@@ -145,7 +159,7 @@ class CalculationResult(BaseModel):
     input_ids: list[str] = Field(min_length=1)
     status: Literal["VALID", "MISSING_INPUT", "ZERO_DENOMINATOR", "NEGATIVE_BASE", "INCOMPARABLE"]
     value: Decimal | None
-    output_unit: Literal["RATIO", "PERCENTAGE_POINT"]
+    output_unit: CalculationUnit
     comparability_checks: list[ComparabilityCheck]
     errors: list[str]
     input_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

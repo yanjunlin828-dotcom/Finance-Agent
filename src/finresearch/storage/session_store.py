@@ -10,7 +10,8 @@ from typing import Callable, Iterator
 
 from finresearch.contracts import MetricObservation, stable_sha256
 from finresearch.contracts.research import ResearchContext
-from finresearch.workflow.session_context import eligible_observations, scope_key
+from .local_paths import io_path
+from finresearch.workflow.orchestration.session_context import eligible_observations, scope_key
 
 SCHEMA_VERSION = 1
 
@@ -36,6 +37,7 @@ def safe_task_id(value: str) -> str:
 @contextmanager
 def task_lock(path: Path) -> Iterator[None]:
     """One OS-held lock; process exit releases it, with no lease expiry races."""
+    path = io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as stream:
         if path.stat().st_size == 0:

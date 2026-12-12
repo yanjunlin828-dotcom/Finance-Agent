@@ -1,6 +1,7 @@
 """Four comparable retrieval paths over one filtered, verified corpus."""
 from __future__ import annotations
 from copy import deepcopy
+from functools import cached_property
 import hashlib
 import math
 import re
@@ -44,9 +45,6 @@ class MultiDocumentRetriever:
         self.config = config
         self.keyword_config = keyword_config
         self.vector_index = vector_index
-        self.tokenizer = jieba.Tokenizer()
-        for term in config["custom_terms"]:
-            self.tokenizer.add_word(term)
         self.chunk_statement: dict[str, str | None] = {}
         heading = re.compile(r"(?:^|\n)(?:\d+[、. ]*)?((?:合并|母公司)(?:资产负债表|利润表|现金流量表))(?:\n|$)")
         # Derive table provenance from standalone headings, never from labels
@@ -60,7 +58,6 @@ class MultiDocumentRetriever:
                     self.chunk_statement[c.chunk_id] = preceding[-1].group(1) if preceding else current
                 if headings:
                     current = headings[-1].group(1)
-        self.tokens = {c.chunk_id: self._tokens(c.text) for c in chunks}
         for chunk in chunks:
             page = corpus.pages[chunk.parent_page_id]
             record = corpus.documents[page.document_id]
@@ -78,7 +75,21 @@ class MultiDocumentRetriever:
                 or chunk.line_end != page.normalized_text.count("\n", 0, chunk.character_end - 1) + 1
                 or chunk.chunker_version != config["chunker_version"]):
                 raise ValueError("检索块哈希、行范围或版本与父页不一致")
+        self._chunk_tokens: dict[str, list[str]] = {}
         self._bm25_cache: dict[tuple[str, ...], tuple[list[RetrievalChunk], BM25Okapi]] = {}
+
+    @cached_property
+    def tokenizer(self) -> jieba.Tokenizer:
+        tokenizer = jieba.Tokenizer()
+        for term in self.config["custom_terms"]:
+            tokenizer.add_word(term)
+        return tokenizer
+
+    def _tokens_for_chunk(self, chunk: RetrievalChunk) -> list[str]:
+        # Exact table reads still verify the corpus, but do not use this index.
+        if chunk.chunk_id not in self._chunk_tokens:
+            self._chunk_tokens[chunk.chunk_id] = self._tokens(chunk.text)
+        return self._chunk_tokens[chunk.chunk_id]
 
     def _tokens(self, text: str) -> list[str]:
         if self.config.get("join_wrapped_metric_labels"):
@@ -95,7 +106,7 @@ class MultiDocumentRetriever:
             subset = [c for c in self.chunks if c.document_id in eligible and (table_filter is None or self.chunk_statement[c.chunk_id] == table_filter)]
             if not subset:
                 return []
-            self._bm25_cache[key] = (subset, BM25Okapi([self.tokens[c.chunk_id] or ["__empty__"] for c in subset]))
+            self._bm25_cache[key] = (subset, BM25Okapi([self._tokens_for_chunk(c) or ["__empty__"] for c in subset]))
         subset, scorer = self._bm25_cache[key]
         expanded = query.question
         for term, alternatives in self.config["query_expansions"].items():
@@ -163,7 +174,7 @@ class MultiDocumentRetriever:
                 adjacent = [{"page_id": p.page_id, "document_id": p.document_id, "pdf_page": p.pdf_page, "text": p.normalized_text} for p in neighbors]
             hits.append(RetrievalHit(rank=len(hits) + 1, score=score, chunk=chunk, parent_text=page.normalized_text,
                                      adjacent_context=adjacent, contributing_ranks=origins.get(chunk_id, {method: ordinal}),
-                                     matched_terms=sorted(set(self._tokens(query.question)) & set(self.tokens[chunk_id]))))
+                                     matched_terms=sorted(set(self._tokens(query.question)) & set(self._tokens_for_chunk(chunk)))))
             if len(hits) == query.top_k:
                 break
         return MultiDocumentResult(query=query, method=method, status="FOUND" if hits else "NO_EVIDENCE" if eligible else "NO_ELIGIBLE_DOCUMENT",

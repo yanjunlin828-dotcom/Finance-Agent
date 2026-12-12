@@ -1,0 +1,15 @@
+{
+  "limits": {
+    "purpose": "OFFLINE_ENGINEERING_ONLY",
+    "maximum_total_model_calls": 14,
+    "maximum_elapsed_seconds": 3600,
+    "simulated_currency_limit": "20",
+    "writer_reserved_cost": "2",
+    "estimated_cost_per_call": "1",
+    "simulated_actual_cost_per_call": "0",
+    "derivation": "Existing U4/C1 offline engineering fixture envelope; no real financial budget or provider authorization"
+  },
+  "maximum_message_utf8_bytes": 1000000,
+  "maximum_response_utf8_bytes": 1000000,
+  "maximum_output_tokens": 1000
+}

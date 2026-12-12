@@ -1,0 +1,15 @@
+{
+  "source_run": "qtree-live-20261125-01-single",
+  "question": "我在填财务底稿，只需要拓荆科技2024年的合并营业收入，取2024年年报合并利润表的本期数，用元记。",
+  "scope": {
+    "as_of": "2025-04-30",
+    "companies": [
+      "688072.SH"
+    ],
+    "fiscal_years": [
+      2023,
+      2024
+    ]
+  },
+  "raw_text": "{\n  \"schema_version\": \"QUESTION_TREE_V1\",\n  \"contract_revision\": \"unified_quality_1\",\n  \"protocol_id\": \"revenue_quality_v2\",\n  \"input_goal_version\": 1,\n  \"scope\": {\n    \"as_of\": \"2025-04-30\",\n    \"companies\": [\"688072.SH\"],\n    \"fiscal_years\": [2023, 2024]\n  },\n  \"goal\": \"为财务底稿核实拓荆科技2024年年度报告合并利润表中的本期营业收入，以人民币元列示。\",\n  \"answer_requirements\": [\n    {\n      \"requirement_id\": \"revenue\",\n      \"kind\": \"REVENUE_CHANGE\",\n      \"mandatory\": true,\n      \"description\": \"仅核查拓荆科技2024年度合并营业收入的报表列示原值，不取2023年比较数，不计算同比。\"\n    }\n  ],\n  \"answer_items\": [\n    {\n      \"item_id\": \"revenue_2024\",\n      \"parent_requirement_id\": \"revenue\",\n      \"company_ids\": [\"688072.SH\"],\n      \"question\": \"拓荆科技2024年年度报告合并利润表列示的本期营业收入是多少（人民币元）？\",\n      \"origin\": \"EXPLICIT_USER_REQUEST\",\n      \"mandatory\": true,\n      \"question_spans\": [\n        {\n          \"start\": 0,\n          \"end\": 50,\n          \"text\": \"我在填财务底稿，只需要拓荆科技2024年的合并营业收入，取2024年年报合并利润表的本期数，用元记。\"\n        }\n      ],\n      \"answer_expectations\": [\n        \"核验原表后，仅按原表精度以人民币元列示本期营业收入，并注明年报及表页出处。\",\n        \"若无法核验原表的表头、单位或目标单元格，说明未能核实，不以其他表项或期间的金额替代。\"\n      ]\n    }\n  ],\n  \"clarification_questions\": [],\n  \"question_trees\": [\n    {\n      \"answer_item_id\": \"revenue_2024\",\n      \"root_id\": \"q1\",\n      \"nodes\": [\n        {\n          \"id\": \"q1\",\n          \"kind\": \"LEAF\",\n          \"question\": \"拓荆科技2024年年度报告合并利润表中，2024年度营业收入是多少（人民币元）？\",\n          \"reason\": \"单一公司、单一年度、单一指标，可核验指定报表的一个单元格后直接回答。\",\n          \"check\": \"按登记定位查验《拓荆科技股份有限公司2024年年度报告》（cninfo-688072-2024-ar-1223286833）PDF第156页，核对公司、报告年度、表名“合并利润表”及表头“单位:元 币种:人民币”，确认“其中:营业收入”行的“2024年度”列（列索引0）为本期数，核验后原样抄录该单元格金额。\",\n          \"evidence_ids\": [\"D01\"]\n        }\n      ]\n    }\n  ],\n  \"evidence_needs\": [\n    {\n      \"id\": \"D01\",\n      \"kind\": \"METRIC\",\n      \"mandatory\": true,\n      \"company_id\": \"688072.SH\",\n      \"fiscal_year\": 2024,\n      \"metric_id\": \"revenue\",\n      \"statement_scope\": \"CONSOLIDATED\",\n      \"unit\": \"CNY_YUAN\",\n      \"purpose\": \"核实2024年年度报告合并利润表中2024年度营业收入的人民币元原值。\",\n      \"source_target\": {\n        \"mode\": \"EXACT\",\n        \"locator_id\": \"metric.4ce0904c0730ae640436982ef1a3ac4c2abcfd3bfa5df20cd79f8a94f3ba8042\"\n      }\n    }\n  ]\n}"
+}

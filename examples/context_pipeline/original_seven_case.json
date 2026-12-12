@@ -1,0 +1,722 @@
+{
+  "purpose": "ORIGINAL_SEVEN_REVIEWED_DEVELOPMENT_INPUT_NOT_SYNTHETIC_MODEL_RESPONSES",
+  "request": {
+    "request_id": "p8-original-seven-live-20261025-01",
+    "question": "请核查北方华创2023—2024年营业收入与经营活动现金流是否匹配，并分别检查现金流变动说明、采购付款、合同负债与客户预付款、应付账款账龄附注、预付款项附注、审计报告收入确认关键事项。区分公司解释和独立因果，不提供投资建议。",
+    "explicit_scope": {
+      "as_of": "2025-04-30",
+      "companies": [
+        "002371.SZ"
+      ],
+      "fiscal_years": [
+        2023,
+        2024
+      ]
+    }
+  },
+  "envelope": {
+    "limits": {
+      "purpose": "OFFLINE_ENGINEERING_ONLY",
+      "maximum_total_model_calls": 14,
+      "maximum_elapsed_seconds": 3600,
+      "simulated_currency_limit": "20",
+      "writer_reserved_cost": "2",
+      "estimated_cost_per_call": "1",
+      "simulated_actual_cost_per_call": "0",
+      "derivation": "Existing U4/C1 offline engineering fixture envelope; no real financial budget or provider authorization"
+    },
+    "maximum_message_utf8_bytes": 1000000,
+    "maximum_response_utf8_bytes": 1000000,
+    "maximum_output_tokens": 1000
+  },
+  "original_items": [
+    {
+      "answer_expectations": [
+        "用登记指标 revenue、operating_cash_flow_net 及登记计算 revenue_growth、operating_cash_flow_net_growth、ocf_revenue_ratio_2023、ocf_revenue_ratio_2024、revenue_ocf_growth_gap_pp 回答收入与经营现金流的关系。",
+        "明确说明收入增长与经营现金流增长的方向与幅度差异，并给出匹配与否的判断依据。",
+        "不将公司解释当作独立因果证明。"
+      ],
+      "answer_mode": "ANALYSIS",
+      "company_ids": [
+        "002371.SZ"
+      ],
+      "item_id": "AI-CASH-MATCH",
+      "mandatory": true,
+      "origin": "EXPLICIT_USER_REQUEST",
+      "parent_requirement_id": "REQ-CASH-MATCH",
+      "question": "北方华创2023—2024年营业收入与经营活动现金流净额是否匹配？收入增长与经营现金流增长差异如何？",
+      "question_spans": [
+        {
+          "end": 34,
+          "start": 0,
+          "text": "请核查北方华创2023—2024年营业收入与经营活动现金流是否匹配，"
+        }
+      ]
+    },
+    {
+      "answer_expectations": [
+        "摘录并归因公司对经营活动现金流量净额变动的说明。",
+        "区分公司自述解释与可独立检验的机制，不将公司解释等同于因果证明。"
+      ],
+      "answer_mode": "ANALYSIS",
+      "company_ids": [
+        "002371.SZ"
+      ],
+      "item_id": "AI-CASH-EXPL",
+      "mandatory": true,
+      "origin": "EXPLICIT_USER_REQUEST",
+      "parent_requirement_id": "REQ-CASH-EXPL",
+      "question": "公司披露的经营活动现金流量净额变动说明是什么？其中哪些是公司解释、哪些可独立检验？",
+      "question_spans": [
+        {
+          "end": 47,
+          "start": 34,
+          "text": "并分别检查现金流变动说明、"
+        }
+      ]
+    },
+    {
+      "answer_expectations": [
+        "检查采购付款相关披露，说明其与经营现金流、应付账款及预付款项的衔接。",
+        "区分公司解释与独立可检验的机制。"
+      ],
+      "answer_mode": "ANALYSIS",
+      "company_ids": [
+        "002371.SZ"
+      ],
+      "item_id": "AI-PROCURE-PAY",
+      "mandatory": true,
+      "origin": "EXPLICIT_USER_REQUEST",
+      "parent_requirement_id": "REQ-PROCURE-PAY",
+      "question": "采购付款相关披露如何与经营现金流、应付账款及预付款项衔接？",
+      "question_spans": [
+        {
+          "end": 52,
+          "start": 47,
+          "text": "采购付款、"
+        }
+      ]
+    },
+    {
+      "answer_expectations": [
+        "检查合同负债与客户预付款附注，说明其变动对经营现金流的影响。",
+        "说明其与收入确认的关系，并区分公司解释与独立因果。"
+      ],
+      "answer_mode": "ANALYSIS",
+      "company_ids": [
+        "002371.SZ"
+      ],
+      "item_id": "AI-CONTRACT-LIAB",
+      "mandatory": true,
+      "origin": "EXPLICIT_USER_REQUEST",
+      "parent_requirement_id": "REQ-CONTRACT-LIAB",
+      "question": "合同负债与客户预付款附注如何解释其对经营现金流的影响及与收入确认的关系？",
+      "question_spans": [
+        {
+          "end": 63,
+          "start": 52,
+          "text": "合同负债与客户预付款、"
+        }
+      ]
+    },
+    {
+      "answer_expectations": [
+        "检查应付账款账龄附注，说明账龄结构与采购付款、经营现金流的衔接。",
+        "区分公司解释与独立可检验的机制。"
+      ],
+      "answer_mode": "ANALYSIS",
+      "company_ids": [
+        "002371.SZ"
+      ],
+      "item_id": "AI-AP-AGING",
+      "mandatory": true,
+      "origin": "EXPLICIT_USER_REQUEST",
+      "parent_requirement_id": "REQ-AP-AGING",
+      "question": "应付账款账龄附注的账龄结构如何与采购付款、经营现金流衔接？",
+      "question_spans": [
+        {
+          "end": 72,
+          "start": 63,
+          "text": "应付账款账龄附注、"
+        }
+      ]
+    },
+    {
+      "answer_expectations": [
+        "检查预付款项附注，说明预付款项变动与采购付款、经营现金流的衔接。",
+        "区分公司解释与独立可检验的机制。"
+      ],
+      "answer_mode": "ANALYSIS",
+      "company_ids": [
+        "002371.SZ"
+      ],
+      "item_id": "AI-PREPAY",
+      "mandatory": true,
+      "origin": "EXPLICIT_USER_REQUEST",
+      "parent_requirement_id": "REQ-PREPAY",
+      "question": "预付款项附注的变动如何与采购付款、经营现金流衔接？",
+      "question_spans": [
+        {
+          "end": 79,
+          "start": 72,
+          "text": "预付款项附注、"
+        }
+      ]
+    },
+    {
+      "answer_expectations": [
+        "检查审计报告收入确认关键审计事项，说明其与收入确认政策及经营现金流匹配分析的关系。",
+        "区分审计师表述与公司解释，不将审计意见当作独立因果证明。"
+      ],
+      "answer_mode": "ANALYSIS",
+      "company_ids": [
+        "002371.SZ"
+      ],
+      "item_id": "AI-AUDIT-REV",
+      "mandatory": true,
+      "origin": "EXPLICIT_USER_REQUEST",
+      "parent_requirement_id": "REQ-AUDIT-REV",
+      "question": "审计报告收入确认关键审计事项如何与收入确认政策及经营现金流匹配分析相关？",
+      "question_spans": [
+        {
+          "end": 92,
+          "start": 79,
+          "text": "审计报告收入确认关键事项。"
+        }
+      ]
+    }
+  ],
+  "declarations": [
+    {
+      "assertion_ceiling": "登记口径内描述收入与经营净现金流的增速背离、年度比率下降；不认证因果。",
+      "authority": "DEVELOPMENT_REVIEW",
+      "company_id": "002371.SZ",
+      "confirmed": true,
+      "facets": [
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 33,
+                "line_start": 29,
+                "pdf_page": 95
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "合并利润表表名、元、2024/2023列及营业收入行",
+          "facet_id": "income-values-context",
+          "mandatory": true,
+          "scope_kind": "TABLE_CONTEXT"
+        },
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 31,
+                "line_start": 2,
+                "pdf_page": 99
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "合并现金流量表表名、元、两年列及经营净额",
+          "facet_id": "ocf-values-context",
+          "mandatory": true,
+          "scope_kind": "TABLE_CONTEXT"
+        }
+      ],
+      "item_id": "AI-CASH-MATCH",
+      "required_calculation_slots": [
+        "revenue_growth",
+        "operating_cash_flow_net_growth",
+        "ocf_revenue_ratio_2023",
+        "ocf_revenue_ratio_2024",
+        "revenue_ocf_growth_gap_pp"
+      ],
+      "requirement_id": "review-AI-CASH-MATCH"
+    },
+    {
+      "assertion_ceiling": "归属公司解释，并描述其与报表方向一致；不能升级为独立确认的唯一经营机制。",
+      "authority": "DEVELOPMENT_REVIEW",
+      "company_id": "002371.SZ",
+      "confirmed": true,
+      "facets": [
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 25,
+                "line_start": 18,
+                "pdf_page": 31
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "经营现金流入、流出及净额两年对比",
+          "facet_id": "ocf-table",
+          "mandatory": true,
+          "scope_kind": "TABLE_CONTEXT"
+        },
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 44,
+                "line_start": 37,
+                "pdf_page": 31
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "经营流入、流出和净额变动的公司解释1—3项",
+          "facet_id": "company-explanations",
+          "mandatory": true,
+          "scope_kind": "FACT"
+        },
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 31,
+                "line_start": 2,
+                "pdf_page": 99
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "已经交付的报表采购支付及其他经营流出背景",
+          "facet_id": "reported-payment-context",
+          "mandatory": true,
+          "scope_kind": "TABLE_CONTEXT"
+        }
+      ],
+      "item_id": "AI-CASH-EXPL",
+      "required_calculation_slots": [],
+      "requirement_id": "review-AI-CASH-EXPL"
+    },
+    {
+      "assertion_ceiling": "描述已披露的采购支付增加及公司解释；付款机制和独立贡献保持未验证。",
+      "authority": "DEVELOPMENT_REVIEW",
+      "company_id": "002371.SZ",
+      "confirmed": true,
+      "facets": [
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 31,
+                "line_start": 2,
+                "pdf_page": 99
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "合并现金流量表采购支付两期数、列头及其他经营支出背景",
+          "facet_id": "purchase-cash-flow",
+          "mandatory": true,
+          "scope_kind": "TABLE_CONTEXT"
+        },
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 44,
+                "line_start": 41,
+                "pdf_page": 31
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "采购、人工及净额下降的公司归因",
+          "facet_id": "purchase-attribution",
+          "mandatory": true,
+          "scope_kind": "FACT"
+        }
+      ],
+      "item_id": "AI-PROCURE-PAY",
+      "required_calculation_slots": [],
+      "requirement_id": "review-AI-PROCURE-PAY"
+    },
+    {
+      "assertion_ceiling": "描述合同负债余额下降及公司归属解释，保留现金流入和确认时点未逐笔拆解的局限。",
+      "authority": "DEVELOPMENT_REVIEW",
+      "company_id": "002371.SZ",
+      "confirmed": true,
+      "facets": [
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 28,
+                "line_start": 23,
+                "pdf_page": 156
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "39合同负债：标题、单位、期末期初、销售合同余额及末尾空标题",
+          "facet_id": "contract-liability-note",
+          "mandatory": true,
+          "scope_kind": "CLOSED_NOTE",
+          "amount_rules": [
+            {
+              "rule_id": "contract_liabilities-2024",
+              "semantic_id": "contract_liabilities",
+              "label": "销售合同相关合同负债",
+              "confirmed": true,
+              "authority": "DEVELOPMENT_REVIEW",
+              "review_basis_sha256": "51c98269799104fa07b757b947a4c26eab388aa506f5f63c0670ba6b8958f6f5",
+              "alternative_index": 0,
+              "region_indexes": [
+                0
+              ],
+              "row_label": "合计",
+              "column_labels": [
+                "期末余额",
+                "期初余额"
+              ],
+              "value_column": 0,
+              "source_unit": "元",
+              "currency": "CNY",
+              "fiscal_year": 2024,
+              "mandatory": true
+            },
+            {
+              "rule_id": "contract_liabilities-2023",
+              "semantic_id": "contract_liabilities",
+              "label": "销售合同相关合同负债",
+              "confirmed": true,
+              "authority": "DEVELOPMENT_REVIEW",
+              "review_basis_sha256": "e7f2d5111c9ff3ea8ff27e4a422d10bcac9ff9e2b06d4459ae717a71490435d9",
+              "alternative_index": 0,
+              "region_indexes": [
+                0
+              ],
+              "row_label": "合计",
+              "column_labels": [
+                "期末余额",
+                "期初余额"
+              ],
+              "value_column": 1,
+              "source_unit": "元",
+              "currency": "CNY",
+              "fiscal_year": 2023,
+              "mandatory": true
+            }
+          ]
+        },
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 25,
+                "line_start": 19,
+                "pdf_page": 32
+              },
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 42,
+                "line_start": 36,
+                "pdf_page": 32
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "重大变动表头及合同负债行的客户预付款解释；百分比列是总资产占比",
+          "facet_id": "advance-explanation-and-denominator",
+          "mandatory": true,
+          "scope_kind": "TABLE_CONTEXT"
+        },
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 22,
+                "line_start": 12,
+                "pdf_page": 156
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "38预收款项实际列示租赁，不能混作设备销售客户预付款",
+          "facet_id": "lease-advance-distinction",
+          "mandatory": true,
+          "scope_kind": "COUNTEREVIDENCE"
+        }
+      ],
+      "item_id": "AI-CONTRACT-LIAB",
+      "required_calculation_slots": [],
+      "requirement_id": "review-AI-CONTRACT-LIAB"
+    },
+    {
+      "assertion_ceiling": "描述余额和原文指定的重要项目；全体账龄与付款周期不能由本附注独立推出。",
+      "authority": "DEVELOPMENT_REVIEW",
+      "company_id": "002371.SZ",
+      "confirmed": true,
+      "facets": [
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 16,
+                "line_start": 6,
+                "pdf_page": 155
+              },
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 22,
+                "line_start": 17,
+                "pdf_page": 155
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "36应付账款完整范围：款项列示及超过一年或逾期的重要项目",
+          "facet_id": "payables-note",
+          "mandatory": true,
+          "scope_kind": "CLOSED_NOTE",
+          "amount_rules": [
+            {
+              "rule_id": "payables_total-2024",
+              "semantic_id": "payables_total",
+              "label": "应付账款余额合计",
+              "confirmed": true,
+              "authority": "DEVELOPMENT_REVIEW",
+              "review_basis_sha256": "85ab39c2891e910adfc0a1b07ea6b1731e07182498b8acd792b9a70232c977d0",
+              "alternative_index": 0,
+              "region_indexes": [
+                0
+              ],
+              "row_label": "合计",
+              "column_labels": [
+                "期末余额",
+                "期初余额"
+              ],
+              "value_column": 0,
+              "source_unit": "元",
+              "currency": "CNY",
+              "fiscal_year": 2024,
+              "mandatory": true
+            },
+            {
+              "rule_id": "payables_total-2023",
+              "semantic_id": "payables_total",
+              "label": "应付账款余额合计",
+              "confirmed": true,
+              "authority": "DEVELOPMENT_REVIEW",
+              "review_basis_sha256": "a6745f415cd8645c21ce86bd23776d3a3ec2b30feeb89d28c0dd2597059f59df",
+              "alternative_index": 0,
+              "region_indexes": [
+                0
+              ],
+              "row_label": "合计",
+              "column_labels": [
+                "期末余额",
+                "期初余额"
+              ],
+              "value_column": 1,
+              "source_unit": "元",
+              "currency": "CNY",
+              "fiscal_year": 2023,
+              "mandatory": true
+            },
+            {
+              "rule_id": "important_payables-2024",
+              "semantic_id": "important_payables",
+              "label": "超过一年或逾期的重要应付账款合计",
+              "confirmed": true,
+              "authority": "DEVELOPMENT_REVIEW",
+              "review_basis_sha256": "8ab020feeeacdb3e9d411272372b07076bce1cc78f845f26651f6260f90e942c",
+              "alternative_index": 0,
+              "region_indexes": [
+                1
+              ],
+              "row_label": "合计",
+              "column_labels": [
+                "期末余额"
+              ],
+              "value_column": 0,
+              "source_unit": "元",
+              "currency": "CNY",
+              "fiscal_year": 2024,
+              "mandatory": true
+            }
+          ]
+        }
+      ],
+      "item_id": "AI-AP-AGING",
+      "required_calculation_slots": [],
+      "requirement_id": "review-AI-AP-AGING"
+    },
+    {
+      "assertion_ceiling": "描述完整附注实际披露的余额、账龄、未结算原因及集中度，现金支付及机制保持限定。",
+      "authority": "DEVELOPMENT_REVIEW",
+      "company_id": "002371.SZ",
+      "confirmed": true,
+      "facets": [
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 42,
+                "line_start": 27,
+                "pdf_page": 140
+              },
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 7,
+                "line_start": 1,
+                "pdf_page": 141
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "9预付款项跨p140—141到10存货之前，包括账龄、重要未结算、第三户及前五名",
+          "facet_id": "prepayment-closed-note",
+          "mandatory": true,
+          "scope_kind": "CLOSED_NOTE",
+          "amount_rules": [
+            {
+              "rule_id": "prepayments_total-2024",
+              "semantic_id": "prepayments_total",
+              "label": "预付款项余额合计",
+              "confirmed": true,
+              "authority": "DEVELOPMENT_REVIEW",
+              "review_basis_sha256": "3e57f243cb4cedc93d7e98b252552206f654032410153b030c34e4cb3ba91cae",
+              "alternative_index": 0,
+              "region_indexes": [
+                0
+              ],
+              "row_label": "合计",
+              "column_labels": [
+                "期末余额",
+                "期初余额"
+              ],
+              "value_column": 0,
+              "source_unit": "元",
+              "currency": "CNY",
+              "fiscal_year": 2024,
+              "mandatory": true
+            },
+            {
+              "rule_id": "prepayments_total-2023",
+              "semantic_id": "prepayments_total",
+              "label": "预付款项余额合计",
+              "confirmed": true,
+              "authority": "DEVELOPMENT_REVIEW",
+              "review_basis_sha256": "8bf8e49c1cded41c22e1488969cd98b3abe3fe596a71480bba05b9b38a08439b",
+              "alternative_index": 0,
+              "region_indexes": [
+                0
+              ],
+              "row_label": "合计",
+              "column_labels": [
+                "期末余额",
+                "期初余额"
+              ],
+              "value_column": 1,
+              "source_unit": "元",
+              "currency": "CNY",
+              "fiscal_year": 2023,
+              "mandatory": true
+            }
+          ]
+        }
+      ],
+      "item_id": "AI-PREPAY",
+      "required_calculation_slots": [],
+      "requirement_id": "review-AI-PREPAY"
+    },
+    {
+      "assertion_ceiling": "准确复述审计师披露的事项、五项程序及整体审计边界；不能升级为研究助手独立验证经营机制。",
+      "authority": "DEVELOPMENT_REVIEW",
+      "company_id": "002371.SZ",
+      "confirmed": true,
+      "facets": [
+        {
+          "activation_condition": null,
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 29,
+                "line_start": 22,
+                "pdf_page": 87
+              },
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 15,
+                "line_start": 1,
+                "pdf_page": 88
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "关键事项整体审计边界、收入事项描述和五项程序，到第二个关键事项之前",
+          "facet_id": "revenue-kam-context-and-response",
+          "mandatory": true,
+          "scope_kind": "CLOSED_NOTE"
+        },
+        {
+          "activation_condition": "若回答扩展陈述公司的具体收入确认政策，必须另行采用本范围；审计程序不能替代公司政策来源。",
+          "alternatives": [
+            [
+              {
+                "document_id": "cninfo-002371-2024-ar-1223309278",
+                "line_end": 28,
+                "line_start": 3,
+                "pdf_page": 126
+              }
+            ]
+          ],
+          "boundary_authority": "DEVELOPMENT_REVIEW",
+          "description": "37收入的一般和分业务确认政策，仅用于有相应表述时",
+          "facet_id": "conditional-revenue-policy",
+          "mandatory": false,
+          "scope_kind": "FACT",
+          "activation_rule": {
+            "trigger": "ALWAYS",
+            "claim_classes": [],
+            "confirmed": true,
+            "authority": "DEVELOPMENT_REVIEW",
+            "review_basis_sha256": "d0c56f5db2898182debf0e567b520b3e690e8f6c281e9ee155e3312e8094dc71",
+            "explanation": "本开发答案明确讨论公司政策，因此取得并采用原条件范围；不把审计程序当公司政策"
+          }
+        }
+      ],
+      "item_id": "AI-AUDIT-REV",
+      "required_calculation_slots": [],
+      "requirement_id": "review-AI-AUDIT-REV"
+    }
+  ],
+  "provenance": {
+    "request": "docs/reviews/20261025_p8_live_01/request.json",
+    "standards": "docs/reviews/20261025_p8_live_01/canonical_standard_reference.json",
+    "independent_holdout": false
+  }
+}

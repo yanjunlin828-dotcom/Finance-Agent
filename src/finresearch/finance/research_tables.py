@@ -61,7 +61,14 @@ def extract_annual_observations(corpus: ResearchCorpus, mapping: dict, dictionar
             if len(starts) != 1:
                 raise ValueError("财务行无法唯一定位，需要重新提取")
             text = "\n".join(lines[starts[0]:starts[0] + row["row_line_count"]])
-            cells = _MONEY.findall(text)
+            raw_unit = row.get("raw_unit", "CNY_YUAN")
+            if row.get("number_format") == "GROUPED_INTEGER":
+                numeric = text.removeprefix(row["row_prefix"]).strip().split()
+                if raw_unit != "CNY_MILLION_YUAN" or not all(re.fullmatch(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)", token) for token in numeric):
+                    raise ValueError("已审阅的百万元整数金额行发生变化")
+                cells = numeric
+            else:
+                cells = _MONEY.findall(text)
             if len(cells) != 2:
                 raise ValueError("年度金额列不为两列，需要人工复核")
             refs = []
@@ -76,7 +83,7 @@ def extract_annual_observations(corpus: ResearchCorpus, mapping: dict, dictionar
                 seeds.append(MetricObservationSeed(metric_id=definition.metric_id, company_id=record.ts_code, fiscal_year=year,
                     period_kind=definition.metric_kind, period_start=date(year, 1, 1) if flow else None,
                     period_end=date(year, 12, 31) if flow else None, observed_at=None if flow else date(year, 12, 31),
-                    raw_value_text=raw_text, raw_value=parse_amount_text(raw_text), raw_unit="CNY_YUAN", currency="CNY",
+                    raw_value_text=raw_text, raw_value=parse_amount_text(raw_text), raw_unit=raw_unit, currency="CNY",
                     statement_scope="CONSOLIDATED", measurement_basis=definition.measurement_basis, value_status="OBSERVED",
                     document_id=record.document_id, document_sha256=record.sha256, document_published_on=record.published_on,
                     evidence_refs=refs, extraction_method="TABLE_EXTRACTED", review_status="SOURCE_CHECKED",

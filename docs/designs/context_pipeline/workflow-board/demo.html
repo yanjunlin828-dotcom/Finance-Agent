@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>北方华创 · 研究工作台</title>
+  <link rel="icon" type="image/svg+xml" href="demo-mark.svg">
+  <link rel="stylesheet" href="demo.css">
+  <link rel="stylesheet" href="demo-detail.css">
+  <script defer src="demo-detail.js"></script>
+  <script defer src="demo-tree.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body data-view="intro">
+  <svg class="symbol-set" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-mark" viewBox="0 0 32 32"><path d="M3 23.5 13 7h5L8 23.5zM13.5 23.5 20.7 12h5.1l-7.3 11.5zM24 23.5l3-4.8h3.2l-3 4.8z" fill="currentColor"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4h11a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2zm0 13a2 2 0 0 1 2-2h11M9 7h5"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M3.5 7.5h17v3h-17zm1.5 3h14v9H5zm4-6h6m-5 9h4"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="2.7"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 10 7-10 7z"/></symbol>
+    <symbol id="i-again" viewBox="0 0 24 24"><path d="M4 7v5h5M4.7 11a7.4 7.4 0 1 1 .8 5.8"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+    <symbol id="i-focus" viewBox="0 0 24 24"><path d="M4 9V5h4m8 0h4v4m0 6v4h-4m-8 0H4v-4"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  </svg>
+  <header class="mast">
+    <div class="mast-inner">
+      <div class="mast-brand"><svg aria-hidden="true"><use href="#i-mark"/></svg><span>FinResearch</span></div>
+      <span class="mast-rule" aria-hidden="true"></span><span class="mast-title">研究工作台</span>
+      <div class="mast-end"><span class="case-mode"><i></i>固定案例演示</span><a class="archive-link" href="./index.html"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg><span>研究归档</span></a></div>
+    </div>
+  </header>
+
+  <main>
+    <section id="intro" aria-label="提出研究问题">
+      <div class="opening">
+        <div class="opening-copy">
+          <div class="stockline"><span class="stock-market">SZ</span><span>002371</span><span class="stock-divider"></span><span class="industry">半导体设备</span></div>
+          <form id="composer">
+            <label class="question-label" for="question-input">研究问题</label>
+            <textarea id="question-input" rows="2" spellcheck="false" autocomplete="off" aria-describedby="input-error" maxlength="180">北方华创 2024 年营收为何增长？</textarea>
+            <div class="composer-actions">
+              <button type="submit" id="start">开始研究<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+              <button type="button" id="reset-input" hidden>填入示例</button>
+            </div>
+            <p id="input-error" role="status"></p>
+          </form>
+          <div class="case-facts"><div><span>研究区间</span><strong>2023 — 2024</strong></div><div><span>资料来源</span><strong>公司年度报告</strong></div></div>
+        </div>
+        <figure class="case-plate">
+          <img src="wafer-cover.png" alt="晶圆与半导体制造设备的行业示意图" fetchpriority="high">
+          <figcaption><span>半导体设备</span><small>行业示意图</small></figcaption>
+        </figure>
+      </div>
+      <div class="opening-foot"><span><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>北方华创科技集团股份有限公司</span><span>2024 年年度报告</span></div>
+      <noscript>启用 JavaScript 后可播放交互案例。</noscript>
+    </section>
+
+    <section id="workspace" aria-label="研究现场">
+      <div class="session-bar">
+        <div class="session-company"><span class="stock-market">SZ</span><span class="stock-number">002371</span><span class="stock-divider"></span><strong>北方华创</strong></div>
+        <span class="session-period">2023 — 2024<span>年度研究</span></span>
+      </div>
+      <div class="desk">
+        <section class="tree-panel" aria-labelledby="tree-heading">
+          <div class="panel-cap"><h1 id="tree-heading">问题树</h1><span class="phase"><i></i><span id="phase">拆解问题</span></span></div>
+          <div id="tree-scroll"><div id="tree" role="tree" aria-label="研究问题树"></div><div id="answer" hidden></div></div>
+        </section>
+        <aside id="inspector" aria-labelledby="detail-heading">
+          <div class="panel-cap"><h2 id="detail-heading">运行记录</h2><div class="inspector-tools"><button type="button" id="follow" hidden><svg class="icon" aria-hidden="true"><use href="#i-focus"/></svg>回到现场</button><button type="button" id="drawer-close" aria-label="关闭详情"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div></div>
+          <div id="detail"></div>
+        </aside>
+      </div>
+      <div id="player" aria-label="演示播放控制">
+        <button id="pause" type="button"><svg class="icon icon-pausing" aria-hidden="true"><use href="#i-pause"/></svg><svg class="icon icon-playing" aria-hidden="true"><use href="#i-play"/></svg><span data-control-label>暂停</span></button>
+        <button id="replay" type="button" aria-label="重新播放" title="重新播放"><svg class="icon" aria-hidden="true"><use href="#i-again"/></svg></button>
+        <div class="scrubber"><input id="progress" type="range" min="0" max="30" value="0" step="0.1" aria-label="演示进度"><div aria-hidden="true"><span>问题拆解</span><span>取材核对</span><span>研究反馈</span></div></div>
+        <span class="timecode"><output id="clock">00:00</output><span>/</span><span id="total-clock">00:30</span></span>
+      </div>
+    </section>
+  </main>
+  <button id="backdrop" type="button" aria-label="关闭详情" tabindex="-1"></button>
+  <div id="announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

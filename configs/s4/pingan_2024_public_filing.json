@@ -1,0 +1,86 @@
+{
+  "issuer": {
+    "ts_code": "000001.SZ",
+    "org_id": "gssz0000001",
+    "aliases": [
+      "平安银行",
+      "000001.SZ"
+    ]
+  },
+  "entry": {
+    "manifest": {
+      "document_id": "cninfo-000001-2024-ar-1222806505",
+      "snapshot_id": "pinganbank-2024-v1",
+      "company_id": "ping-an-bank",
+      "ts_code": "000001.SZ",
+      "title": "平安银行股份有限公司2024年年度报告",
+      "document_type": "ANNUAL_REPORT_FULL",
+      "reporting_period": "2024",
+      "published_on": "2025-03-15",
+      "time_precision": "DATE",
+      "date_status": "CNINFO_ANNOUNCEMENT_DATE_CHECKED",
+      "date_evidence_ref": "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=000001&announcementId=1222806505",
+      "landing_url": "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=000001&announcementId=1222806505",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2025-03-15/1222806505.PDF",
+      "retrieved_at": "2026-12-01T02:39:31.677582+00:00",
+      "local_path": "storage/public_filings/cninfo-000001-2024-ar-1222806505/source.pdf",
+      "sha256": "77d98b2636f31c0a546728637d99da85d00c4d1783e1372b090a753ad46e14f1",
+      "size_bytes": 1945169,
+      "page_count": 296,
+      "version_status": "CNINFO_FULL_REPORT_AT_CUTOFF",
+      "supersedes_id": null,
+      "correction_search_status": "CNINFO_ISSUER_YEAR_QUERY_THROUGH_2025-04-30",
+      "usage_status": "LOCAL_RESEARCH",
+      "extraction_status": "KEY_PAGES_CHECKED",
+      "parser_version": "pdfplumber 0.11.10"
+    },
+    "snapshot": {
+      "document_id": "cninfo-000001-2024-ar-1222806505",
+      "snapshot_id": "s3-pinganbank-2024-v1-77d98b2636f3-pdfplumber-0.11.10",
+      "page_count": 296,
+      "pages_sha256": "6e3e2c7a956df42f1038494af40aa626761c50a2edaaf9e59e9f809ac7115f9d",
+      "pages_path": "storage/public_filings/cninfo-000001-2024-ar-1222806505/s3-pinganbank-2024-v1-77d98b2636f3-pdfplumber-0.11.10/pages.jsonl",
+      "snapshot_manifest_path": "storage/public_filings/cninfo-000001-2024-ar-1222806505/s3-pinganbank-2024-v1-77d98b2636f3-pdfplumber-0.11.10/snapshot.json"
+    },
+    "status": "REVIEWED_REMOTE",
+    "content_checks": [
+      {
+        "pdf_page": 25,
+        "excerpts": [
+          "2024年,本集团实现营业收入1,466.95亿元,同比下降10.9%"
+        ]
+      },
+      {
+        "pdf_page": 126,
+        "excerpts": [
+          "合并利润表",
+          "本集团",
+          "人民币百万元",
+          "营业收入合计 146,695 164,699"
+        ]
+      }
+    ]
+  },
+  "mapping": {
+    "company_id": "000001.SZ",
+    "document_id": "cninfo-000001-2024-ar-1222806505",
+    "reporting_year": 2024,
+    "rows": [
+      {
+        "metric_id": "revenue",
+        "header_page": 126,
+        "pdf_page": 126,
+        "header_excerpts": [
+          "合并利润表",
+          "金额单位均为人民币百万元",
+          "本集团",
+          "2024年度 2023年度"
+        ],
+        "row_prefix": "营业收入合计",
+        "row_line_count": 1,
+        "raw_unit": "CNY_MILLION_YUAN",
+        "number_format": "GROUPED_INTEGER"
+      }
+    ]
+  }
+}

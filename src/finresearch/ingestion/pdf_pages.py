@@ -49,12 +49,16 @@ def normalize_page_text(raw_text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def load_pages(path: Path) -> list[DocumentPage]:
+def _parse_pages(text: str) -> list[DocumentPage]:
     return [
         DocumentPage.model_validate_json(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in text.splitlines()
         if line.strip()
     ]
+
+
+def load_pages(path: Path) -> list[DocumentPage]:
+    return _parse_pages(path.read_text(encoding="utf-8"))
 
 
 def validate_page_set(pages: list[DocumentPage], record: DocumentManifestRecord, snapshot: dict[str, Any]) -> None:
@@ -99,9 +103,12 @@ def load_verified_pages(project_root: Path, snapshot: dict[str, Any], manifest: 
     for key in ("snapshot_id", "document_id", "page_count", "pages_sha256"):
         if saved.get(key) != snapshot.get(key):
             raise ValueError(f"快照登记与Manifest不一致: {key}")
-    if saved.get("document_sha256") != record.sha256 or _sha256_bytes(pages_path) != snapshot["pages_sha256"]:
+    if saved.get("document_sha256") != record.sha256:
         raise ValueError("快照或页文件SHA-256不一致")
-    pages = load_pages(pages_path)
+    page_bytes = pages_path.read_bytes()
+    if hashlib.sha256(page_bytes).hexdigest() != snapshot["pages_sha256"]:
+        raise ValueError("快照或页文件SHA-256不一致")
+    pages = _parse_pages(page_bytes.decode("utf-8"))
     validate_page_set(pages, record, snapshot)
     if any(p.parser_name != saved.get("parser_name") or p.parser_version != saved.get("parser_version") for p in pages):
         raise ValueError("快照解析器版本不一致")

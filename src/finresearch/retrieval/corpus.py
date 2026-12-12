@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from finresearch.contracts import DocumentManifestRecord, DocumentPage
@@ -34,6 +35,13 @@ def write_json(path: Path, payload: object) -> None:
         stream.write(serialized)
 
 
+@lru_cache(maxsize=16)
+def _retained_pages(root: Path, snapshot_json: str, manifest_json: str) -> tuple[DocumentPage, ...]:
+    # DocumentPage is frozen. Only content returned by the existing PDF and
+    # page snapshot gate may enter the process-local version cache.
+    return tuple(load_verified_pages(root, json.loads(snapshot_json), json.loads(manifest_json)))
+
+
 class ResearchCorpus:
     """Load a content-checked READY corpus, validating all PDF/page bindings.
 
@@ -41,7 +49,7 @@ class ResearchCorpus:
     content checks detect accidental corruption, not an attacker rewriting all
     trusted inputs. Research date filtering occurs before any ranking.
     """
-    def __init__(self, root: Path, registry: dict) -> None:
+    def __init__(self, root: Path, registry: dict, *, retain_verified_pages=False) -> None:
         if registry["status"] != "READY":
             raise ValueError("语料尚未READY")
         self.snapshot_id = registry["corpus_snapshot_id"]
@@ -54,7 +62,11 @@ class ResearchCorpus:
             record = DocumentManifestRecord.model_validate(entry["manifest"])
             if record.document_id in self.documents or record.published_on is None:
                 raise ValueError("文档重复或披露日缺失")
-            pages = load_verified_pages(root, entry["snapshot"], entry["manifest"])
+            if retain_verified_pages:
+                pages = _retained_pages(root, json.dumps(entry["snapshot"], sort_keys=True),
+                                        json.dumps(entry["manifest"], sort_keys=True))
+            else:
+                pages = load_verified_pages(root, entry["snapshot"], entry["manifest"])
             by_number = {p.pdf_page: p for p in pages}
             for check in entry["content_checks"]:
                 if not check["excerpts"] or not all(x in by_number[check["pdf_page"]].normalized_text for x in check["excerpts"]):

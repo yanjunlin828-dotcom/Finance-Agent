@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from datetime import date
 from typing import Iterable
 
@@ -46,7 +46,7 @@ def _make_result(
         "currency": first.currency,
         "statement_scope": first.statement_scope,
         "comparison_period": list(first.comparison_period) if isinstance(first, CalculationResult) and first.comparison_period else
-            [input_list[1].fiscal_year, first.fiscal_year] if formula_id == "period_growth_v1" else
+            [input_list[1].fiscal_year, first.fiscal_year] if formula_id in {"period_growth_v1", "period_difference_v1"} else
             [first.fiscal_year, first.fiscal_year] if isinstance(first, MetricObservation) else None,
     }
     result_payload = {
@@ -92,9 +92,15 @@ def _annual(item: MetricObservation) -> bool:
     return (item.period_start, item.period_end) == (date(item.fiscal_year, 1, 1), date(item.fiscal_year, 12, 31))
 
 
-def calculate_growth(current: MetricObservation, previous: MetricObservation) -> CalculationResult:
-    """计算相邻期间增长率；负基数不输出常规百分比。"""
+def _check_standard_unit(checks, first, second):
+    # Values are already normalized by their metric definitions. The formula
+    # must not infer a conversion between different canonical units. Preserve
+    # historical result hashes for the already valid same-unit input domain.
+    if not _missing([first, second]) and first.standard_unit != second.standard_unit:
+        checks.append(_check('same_standard_unit', False, second.standard_unit, first.standard_unit))
 
+
+def _year_pair_checks(current: MetricObservation, previous: MetricObservation):
     checks = [
         _check("same_company", current.company_id == previous.company_id, previous.company_id, current.company_id),
         _check("same_metric", current.metric_id == previous.metric_id, previous.metric_id, current.metric_id),
@@ -106,7 +112,14 @@ def calculate_growth(current: MetricObservation, previous: MetricObservation) ->
         _check("complete_current_year", _annual(current), True, _annual(current)),
         _check("complete_previous_year", _annual(previous), True, _annual(previous)),
     ]
+    _check_standard_unit(checks, current, previous)
+    return checks
+
+
+def calculate_growth(current: MetricObservation, previous: MetricObservation) -> CalculationResult:
+    """计算相邻期间增长率；负基数不输出常规百分比。"""
     inputs = [current, previous]
+    checks = _year_pair_checks(current, previous)
     if _missing(inputs):
         return _make_result("period_growth_v1", "(current - previous) / abs(previous)", inputs, "MISSING_INPUT", None, "RATIO", checks, ["至少一个输入不是已观察值"])
     if not all(item.passed for item in checks):
@@ -118,6 +131,26 @@ def calculate_growth(current: MetricObservation, previous: MetricObservation) ->
         return _make_result("period_growth_v1", "(current - previous) / abs(previous)", inputs, "NEGATIVE_BASE", None, "RATIO", checks, ["前期值为负，常规增长率不具备直观可比性"])
     value = (current.standard_value - previous.standard_value) / abs(previous.standard_value)
     return _make_result("period_growth_v1", "(current - previous) / abs(previous)", inputs, "VALID", value, "RATIO", checks, [])
+
+
+def calculate_difference(current: MetricObservation, previous: MetricObservation) -> CalculationResult:
+    """Compare annual amounts in yuan, including a zero or negative base."""
+    inputs = [current, previous]
+    checks = _year_pair_checks(current, previous)
+    formula, expression, unit = "period_difference_v1", "current - previous", "CNY_YUAN"
+    if _missing(inputs):
+        return _make_result(formula, expression, inputs, "MISSING_INPUT", None, unit, checks, ["至少一个输入不是已观察值"])
+    checks.append(_check("yuan_amounts", current.standard_unit == previous.standard_unit == unit,
+                         unit, (current.standard_unit, previous.standard_unit)))
+    if not all(item.passed for item in checks):
+        return _make_result(formula, expression, inputs, "INCOMPARABLE", None, unit, checks, ["差额输入口径不可比"])
+    assert current.standard_value is not None and previous.standard_value is not None
+    # Preserve every input digit and a possible carry even beyond the ambient Decimal precision.
+    a, b = current.standard_value, previous.standard_value
+    with localcontext() as ctx:
+        ctx.prec = max(ctx.prec, max(a.adjusted(), b.adjusted()) - min(a.as_tuple().exponent, b.as_tuple().exponent) + 2)
+        value = a - b
+    return _make_result(formula, expression, inputs, "VALID", value, unit, checks, [])
 
 
 def calculate_flow_ratio(numerator: MetricObservation, denominator: MetricObservation) -> CalculationResult:
@@ -133,6 +166,7 @@ def calculate_flow_ratio(numerator: MetricObservation, denominator: MetricObserv
         _check("complete_years", _annual(numerator) and _annual(denominator), True, _annual(numerator) and _annual(denominator)),
     ]
     inputs = [numerator, denominator]
+    _check_standard_unit(checks, numerator, denominator)
     if _missing(inputs):
         return _make_result("flow_to_flow_ratio_v1", "numerator / denominator", inputs, "MISSING_INPUT", None, "RATIO", checks, ["至少一个输入不是已观察值"])
     if not all(item.passed for item in checks):
@@ -157,6 +191,7 @@ def calculate_stock_to_flow(stock: MetricObservation, flow: MetricObservation) -
         _check("complete_years", _annual(stock) and _annual(flow), True, _annual(stock) and _annual(flow)),
     ]
     inputs = [stock, flow]
+    _check_standard_unit(checks, stock, flow)
     if _missing(inputs):
         return _make_result("stock_to_flow_ratio_v1", "ending_stock / period_flow", inputs, "MISSING_INPUT", None, "RATIO", checks, ["至少一个输入不是已观察值"])
     if not all(item.passed for item in checks):

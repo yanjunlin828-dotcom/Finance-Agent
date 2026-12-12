@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>研究白板 · FinResearch</title>
+  <link rel="icon" href="/demo-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/demo.css">
+  <link rel="stylesheet" href="/research.css">
+  <script defer src="/workbench.js"></script>
+  <script defer src="/research-tree.js"></script>
+  <script defer src="/research.js"></script>
+</head>
+<body class="research-page">
+  <header class="mast"><div class="mast-inner">
+    <a class="mast-brand" href="/research" aria-label="FinResearch 研究白板"><img src="/demo-mark.svg" alt="" width="28" height="28">FinResearch</a>
+    <span class="mast-rule" aria-hidden="true"></span><span class="mast-title">研究白板</span>
+    <nav class="mast-end" aria-label="工作台"><a href="/">研究归档</a><a href="/demo">案例演示</a></nav>
+  </div></header>
+  <main class="folio">
+    <div class="run-tools">
+      <label for="archive-picker">运行记录</label><select id="archive-picker" disabled><option value="">选择已有任务</option></select>
+      <button class="quiet" id="new-task" type="button" disabled>新建研究</button>
+    </div>
+    <p id="notice" class="notice-line" role="status" aria-live="polite">正在连接本机研究服务…</p>
+    <button class="quiet" type="button" id="retry" hidden>重新读取</button>
+    <section id="compose" hidden aria-labelledby="compose-title">
+      <div class="section-label">研究委托</div>
+      <h1 id="compose-title">提出研究问题</h1>
+      <form id="create-task" class="opening">
+        <div class="form-primary">
+          <label for="question-text">原始问题</label>
+          <textarea id="question-text" rows="4" minlength="2" maxlength="4000" required placeholder="例如，北方华创 2024 年合并营业收入较 2023 年增长多少？"></textarea>
+          <label for="mode">运行方式</label>
+          <select id="mode"><option value="exchange">本地直查或手动提交回包</option><option value="example">使用已保存的规划示例</option></select>
+          <p id="mode-hint" class="hint"></p>
+          <label id="subscription-grant" hidden><input type="checkbox" id="confirm-subscription"> 我确认本次任务、订阅额度和上述限额</label>
+        </div>
+        <div class="form-scope">
+          <fieldset><legend>研究公司</legend><div class="options" id="companies"></div></fieldset>
+          <fieldset><legend>财务年度</legend><div class="options" id="years"></div></fieldset>
+          <label for="source-mode">取材范围</label>
+          <select id="source-mode"><option value="local">本地资料</option><option value="public">本地优先，缺项查已登记的公开来源</option></select>
+          <p class="hint">研究截止日 <time id="cutoff"></time></p>
+          <button type="submit" class="primary" id="create-button">创建研究任务 <span aria-hidden="true">→</span></button>
+        </div>
+      </form>
+    </section>
+    <section id="run-board" hidden aria-labelledby="tree-title">
+      <div class="session-bar">
+        <span class="section-label" id="run-kind"></span><p class="meta" id="run-meta"></p>
+        <div id="report-state" role="status" hidden></div>
+      </div>
+      <div class="work-spread">
+        <section class="tree-panel" aria-labelledby="tree-title">
+          <div class="panel-cap">
+            <h2 id="tree-title">问题树</h2>
+            <div class="inspector-tools"><span id="tree-count" class="meta"></span><span id="board-phase" class="phase"></span></div>
+          </div>
+          <div id="tree-scroll"><div id="tree-content"></div></div>
+        </section>
+        <section id="inspector" class="proof-panel" aria-labelledby="proof-title" tabindex="-1">
+          <div class="panel-cap">
+            <h2 id="proof-title">运行记录</h2>
+            <div class="inspector-tools"><span id="proof-count" class="meta"></span><button type="button" id="follow">暂停跟随</button></div>
+          </div>
+          <div id="detail"><div id="proof-content"></div></div>
+        </section>
+      </div>
+      <div id="task-action" class="action-sheet" hidden></div>
+    </section>
+    <noscript>请启用 JavaScript，通过本机工作台读取研究任务。</noscript>
+  </main>
+</body>
+</html>
