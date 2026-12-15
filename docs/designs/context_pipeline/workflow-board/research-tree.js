@@ -1,10 +1,6 @@
 (() => {
   'use strict';
-  const sourceNames = {LOCAL:'本地资料', PUBLIC_FILING:'巨潮年报', STRUCTURED_API:'公开财报接口', CALCULATION:'登记计算'};
   const metricNames = {revenue:'营业收入', operating_cash_flow_net:'经营活动现金流净额', accounts_receivable:'应收账款'};
-  const reasonNames = {NEGATIVE_BASE:'基期为负，普通同比不可计算', ZERO_DENOMINATOR:'分母为零', INCOMPARABLE:'输入不可比',
-    READ_FAILED:'读取未取得所需材料', ADDITIONAL_BATCH_LIMIT:'追加取材已达批次上限', ADDITIONAL_ACTION_LIMIT:'追加取材已达动作上限'};
-
   function el(tag, text, klass) {
     const node = document.createElement(tag);
     if (text != null) node.textContent = text;
@@ -18,72 +14,6 @@
     return String(value).replace(/^(-?\d+)(\.\d+)?$/, (_, integer, fraction) =>
       integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction || ''));
   }
-  function locationText(location, titles) {
-    if (!location) return '';
-    return [titles.get(location.document_id) || location.document_id,
-      location.pdf_page && 'PDF 第 ' + location.pdf_page + ' 页',
-      location.line_start && ('第 ' + location.line_start + (location.line_end && location.line_end !== location.line_start ? '–' + location.line_end : '') + ' 行')
-    ].filter(Boolean).join(' · ');
-  }
-  function detailList(parent, pairs) {
-    const list = el('dl');
-    for (const [label, value] of pairs) {
-      if (value != null && value !== '') list.append(el('dt', label), el('dd', value));
-    }
-    if (list.children.length) parent.append(list);
-  }
-  function readDetail(parent, read, titles) {
-    if (read.status !== 'FOUND' || !read.refs?.length) {
-      parent.append(el('p', reasonNames[read.failure_type] || read.failure_type || '本次读取没有可交付的引用。', 'hint'));
-      return;
-    }
-    const proof = read.source_verification || {};
-    const location = proof.row || proof.locator;
-    if (proof.value != null) parent.append(el('p', numeric(proof.value) + ' ' + (proof.unit === 'CNY_YUAN' ? '元' : proof.unit || ''), 'amount'));
-    for (const result of read.calculated_values || []) {
-      if (result.value == null) continue;
-      const ratio = result.unit === 'RATIO' && Number.isFinite(Number(result.value));
-      const label = ratio ? (Number(result.value) * 100).toLocaleString('zh-CN', {maximumFractionDigits:2}) + '%' :
-        numeric(result.value) + ' ' + (result.unit === 'PERCENTAGE_POINT' ? '个百分点' : result.unit || '');
-      parent.append(el('p', label, 'amount'));
-    }
-    detailList(parent, [
-      ['报表位置', locationText(location, titles)],
-      ['核验表项', [proof.location?.table, proof.location?.row_prefix].filter(Boolean).join(' · ')],
-      ['数据提供方', proof.provider === 'EASTMONEY' ? '东方财富' : proof.provider],
-      ['接口字段', proof.json_pointer], ['版本日期', proof.version_date], ['响应摘要', proof.response_sha256]
-    ]);
-    if (location?.text) parent.append(el('blockquote', location.text));
-    for (const hit of read.actual_sources || []) {
-      parent.append(el('p', locationText(hit, titles), 'hint'));
-    }
-    const refs = el('details');
-    refs.dataset.reading = read.action_id || 'receipt';
-    refs.append(el('summary', '查看取材凭据'));
-    detailList(refs, [['动作编号', read.action_id], ['引用', read.refs.map(ref => ref.record_id + ' · v' + ref.version).join('、')],
-      ['内容摘要', read.content_sha256], ['来源摘要', proof.source_sha256]]);
-    parent.append(refs);
-  }
-  function renderRow(parent, row, titles, localOnly) {
-    const record = el('section', null, 'proof-row');
-    const fallback = row.need?.kind === 'CALCULATION' ? 'CALCULATION' : (localOnly ? 'LOCAL' : null);
-    const selected = row.selected_material?.source || (actual(row) && fallback);
-    record.append(el('h3', [row.need?.company_id, sourceNames[selected] || selected || '取材记录'].filter(Boolean).join(' · ')));
-    const acquired = actual(row);
-    record.append(el('span', acquired ? '✓ 已取得' : '待取得', 'record-state ' + (acquired ? 'found' : '')));
-    for (const read of row.actual_reads || []) readDetail(record, read, titles);
-    const remote = row.public_filing_retrieval;
-    detailList(record, [
-      ['对应问项', row.trace?.answer_item_ids?.join('、')],
-      ['取材需求', row.trace?.need_id], ['精确来源', locationText(row.expected_source?.excerpt, titles)],
-      ['外部请求', remote && (remote.total_requests ?? remote.attempts ?? 0) + ' 次'],
-      ['公告检索', remote?.discovery?.selection?.status],
-      ['来源核验', remote && (remote.failure_type || (remote.source_confirmed ? '已确认' : '待确认'))],
-      ['取材状态', row.preparation_status && (reasonNames[row.preparation_status] || row.preparation_status)]
-    ]);
-    if (row.adopted_amount) record.append(el('p', '分析采用金额 ' + numeric(row.adopted_amount.standard_value) + ' 元', 'hint'));
-    parent.append(record);
-  }
   function titleFor(item) {
     if (item.kind === 'METRIC') return [item.fiscal_year && item.fiscal_year + ' 年', metricNames[item.metric_id] || item.metric_id].filter(Boolean).join(' ');
     return item.purpose || item.id;
@@ -91,7 +21,7 @@
   function evidenceData(plan) {
     const descriptors = new Map((plan?.proposal?.evidence_needs || []).map(item => [item.id, {item, rows:[]}]));
     for (const row of plan?.reviewed_execution || []) {
-      const id = row.trace.evidence_id || 'extra/' + row.need.company_id + '/' + row.trace.need_id;
+      const id = row.trace?.evidence_id || 'extra/' + row.need?.company_id + '/' + (row.trace?.need_id || descriptors.size);
       if (!descriptors.has(id)) descriptors.set(id, {item:row.need, rows:[], extra:true});
       descriptors.get(id).rows.push(row);
     }
@@ -104,81 +34,31 @@
       const verified = found.some(read => read.source_verification?.value != null || read.source_verification?.row?.text);
       return verified ? ['verified', '已核对来源'] : ['found', '已取得'];
     }
-    if (data.rows.some(row => row.actual_reads?.length)) return data.item.mandatory ? ['waiting', '本次未取得'] : ['waiting', '可选 · 未取得'];
+    if (data.rows.some(row => row.actual_reads?.length)) return data.item.mandatory ? ['limited', '本次未取得'] : ['waiting', '可选 · 未取得'];
     return ['waiting', data.item.mandatory ? '待取材' : '可选'];
   }
   const isReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const paths = {edge:'M1 0v19q0 5 6 5h17', toggle:'m6 4 4 4-4 4', verified:'m3 8 3 3 7-7', found:'M4 2h6l3 3v9H4zM7 8h3m-3 3h3',
-    blocked:'M8 2 1.5 14h13zM8 6v3m0 2v1', active:'M8 2v3m4-1-2 2m4 2h-3m1 4-2-2m-2 4v-3m-4 1 2-2M2 8h3M4 4l2 2', waiting:'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0'};
-  function symbol(kind, klass) {
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('class', klass);
-    svg.setAttribute('viewBox', kind === 'edge' ? '0 0 24 26' : '0 0 16 16');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', paths[kind]);
-    if (kind === 'edge') path.setAttribute('pathLength', '1');
-    svg.append(path);
-    return svg;
-  }
-  const nodeStatus = {OPEN:['waiting','证据缺口'], ANSWERED:['ready','已保存结论'], LIMITED:['limited','有限结论']};
+  const nodeStatus = {OPEN:['waiting','证据缺口'], ANSWERED:['ready','已完成'], LIMITED:['limited','有限结论']};
   const supplementKey = row => JSON.stringify(['supplement', row.companyId, row.itemId, row.actionId]);
-  const latestRevisions = rows => new Map(rows.map(row => [row.companyId, row.inputRevision]));
-  function render(plan, options) {
-    const {reading} = options;
-    const tree = document.getElementById('tree-content');
-    const proof = document.getElementById('proof-content');
+  function latestRevisions(rows) {
+    const latest = new Map();
+    for (const row of rows) {
+      const last = latest.get(row.companyId);
+      if (last == null || last < row.inputRevision) latest.set(row.companyId, row.inputRevision);
+    }
+    return latest;
+  }
+  function describe(plan, options) {
     const descriptors = evidenceData(plan);
     const titles = new Map((plan?.source_catalog?.documents || []).map(doc => [doc.document_id, doc.title]));
     const statuses = new Map((plan?.evidence_status || []).map(s => [s.evidence_id, s]));
     const gaps = new Map((plan?.blocking || []).map(gap => [gap.evidence_id, gap]));
-    const views = new Map([['root', {title:options.question, type:'root'}]]);
+    const views = new Map([['root', {title:options.question, type:'root', children:[]}]]);
     const attached = new Set();
-    const controls = new Map();
-    const priorFocus = document.activeElement;
-    const lastTreeScroll = tree.parentElement.scrollTop;
-    const lastDetailScroll = proof.parentElement.scrollTop;
-    const focusKey = tree.contains(priorFocus) && priorFocus.dataset.control;
-    let stagger = 0;
     let questions = 0;
-    const retrieved = [...descriptors.values()].filter(data => data.rows.some(actual)).length;
-
-    function build(key, data, parent) {
-      views.set(key, data);
-      const node = el('li', null, 'tree-node');
-      node.dataset.key = key;
-      node.dataset.kind = data.type;
-      if (data.pending) node.dataset.pending = 'true';
-      const row = el('div', null, 'tree-row');
-      const toggle = el('button', null, 'tree-toggle');
-      toggle.type = 'button';
-      toggle.dataset.control = key + '/toggle';
-      toggle.append(symbol('toggle', 'fold-chevron'));
-      const spacer = el('span', null, 'tree-leaf-icon');
-      const pick = el('button', null, 'tree-copy');
-      pick.type = 'button';
-      pick.dataset.control = key + '/pick';
-      pick.setAttribute('aria-controls', 'proof-content');
-      pick.append(el('span', data.title, 'tree-title'));
-      if (data.status) {
-        const [tone, label] = data.status;
-        node.dataset.status = tone;
-        const mark = el('span', label, 'tree-status');
-        mark.prepend(symbol(tone === 'ready' ? 'verified' : tone === 'limited' ? 'blocked' : tone, 'status-icon'));
-        pick.append(mark);
-      }
-      const children = el('ul', null, 'tree-children');
-      if (parent) node.append(symbol('edge', 'tree-edge'));
-      row.append(toggle, spacer, pick);
-      node.append(row, children);
-      if (parent && options.animate && !reading.seen.has(key)) {
-        node.classList.add('new-branch');
-        node.style.setProperty('--arrival', Math.min(stagger++, 7) * 34 + 'ms');
-      }
-      reading.seen.add(key);
-      controls.set(key, {node, pick, toggle, children, spacer});
-      return children;
+    function add(parent, key, data) {
+      views.set(key, {...data, parent, children:[]});
+      views.get(parent).children.push(key);
     }
     function evidence(parent, id, prefix) {
       const data = descriptors.get(id);
@@ -186,255 +66,472 @@
       attached.add(id);
       const key = JSON.stringify([prefix, id]);
       const title = titleFor(data.item);
-      const label = data.extra ? (data.item.local_id || data.rows[0].trace.need_id) : id;
-      build(key, {type:'evidence', id, title:(label && label !== title ? label + ' · ' : '') + title,
-        status:evidenceState(data, gaps.get(id))}, true);
-      parent.append(controls.get(key).node);
+      const label = data.extra ? (data.item.local_id || data.rows[0].trace?.need_id) : id;
+      const affected = [];
+      const deferred = statuses.get(id)?.status === 'AWAITING_C2' && data.item.kind === 'REPORTED_AMOUNT'
+        && !data.rows.some(actual) && plan.reviewed_execution?.length;
+      const unmapped = !gaps.has(id) && statuses.get(id)?.status === 'UNMAPPED' && !data.rows.some(actual);
+      const failed = data.rows.flatMap(r => r.actual_reads || []).find(r => r.status !== 'FOUND');
+      const reasons = {NEGATIVE_BASE:'上年为负，不列增速',ZERO_BASE:'上年为零，不列增速',
+        ZERO_DENOMINATOR:'分母为零，无法计算',INCOMPARABLE:'数据口径不可比',
+        TRANSIENT_FAILURE:'取材暂时失败',AMBIGUOUS:'来源有歧义',NO_HIT:'检索未命中'};
+      const reason = reasons[failed?.failure_type] || data.rows.find(r => r.outcome?.detail)?.outcome.detail || reasons[failed?.status];
+      if (unmapped || deferred || gaps.has(id) || (data.rows.some(r => r.actual_reads?.length) && !data.rows.some(actual))) {
+        for (let p = parent; p && p !== 'root'; p = views.get(p).parent) {
+          affected.push(p);
+          views.get(p).missing.push(key);
+        }
+      }
+      add(parent, key, {type:'evidence', id, shortTitle:title, title:(label && label !== title ? label + ' · ' : '') + title,
+        affected, status:plan.preview ? ['waiting','规划中'] : unmapped
+          ? ['limited',data.item.kind === 'CALCULATION' ? '缺少计算输入' : '未匹配来源']
+          : deferred ? ['limited','未核定金额'] : reason && !data.rows.some(actual)
+            ? ['limited',reason] : evidenceState(data, gaps.get(id))});
     }
     function question(parent, treeData, entry, parentIds = new Set(), company = null) {
       if (!entry || parentIds.has(entry.id)) return;
       const {id} = entry;
       const itemId = treeData.answer_item_id;
       const key = JSON.stringify(company ? [itemId, id, company] : [itemId, id]);
-      if (controls.has(key)) return;
+      if (views.has(key)) return;
       questions++;
       const item = plan.proposal.answer_items?.find(row => row.item_id === itemId);
       const findings = (plan.semantic_findings || []).filter(row => row.leaf_id === id);
-      const matches = row => row.itemId === itemId && (!company || row.companyId === company);
+      const companies = company ? [company] : item?.company_ids || [];
+      const matches = row => row.itemId === itemId && (!companies.length || companies.includes(row.companyId));
       const nodeVersions = (options.nodeBoard?.versions || []).filter(row => matches(row) && row.nodeId === id);
       const savedSummaries = !nodeVersions.length && id === treeData.root_id && item?.company_ids?.length === 1
         ? [...(options.conclusions?.get(itemId)?.values() || [])] : [];
+      const supplements = (options.nodeBoard?.supplements || []).filter(matches);
+      const owned = supplements.filter(row => row.nodeId === id);
       const latestByCompany = latestRevisions(nodeVersions);
-      const states = new Set(nodeVersions.filter(row => row.inputRevision === latestByCompany.get(row.companyId)).map(row => row.status));
-      const status = nodeStatus[states.size === 1 ? states.values().next().value : null]
+      // A failed search creates a new decision without changing the material revision.
+      const replaced = new Set(owned.filter(s => s.noNewEvidence && nodeVersions.some(row =>
+        row.companyId === s.companyId && row.status !== 'OPEN' && row.inputRevision === latestByCompany.get(row.companyId)))
+        .map(s => s.previousProofId));
+      const latest = nodeVersions.filter(row => row.inputRevision === latestByCompany.get(row.companyId)
+        && !replaced.has(row.proofId));
+      const states = new Set(latest.map(row => row.status));
+      const mixed = latest.length && (latestByCompany.size < companies.length || states.size > 1);
+      const status = mixed ? ['limited','分公司查看'] : nodeStatus[latest[0]?.status]
         || (savedSummaries.at(-1)?.status === 'limited' ? nodeStatus.LIMITED : savedSummaries.length ? nodeStatus.ANSWERED : null);
       const request = options.nodeBoard?.pending;
       const pending = request && matches(request) && request.nodeId === id ? request : null;
-      const supplements = (options.nodeBoard?.supplements || []).filter(matches);
-      const owned = supplements.filter(row => row.nodeId === id);
       const sourced = supplements.filter(row => row.sourceNodeId === id);
       const related = supplements.filter(row => row.ancestorIds.includes(id));
-      const children = build(key, {type:'question', title:entry.question, entry, item, findings, company,
-        nodeVersions, savedSummaries, owned, related, status:pending ? ['waiting', '待分析'] : status, pending}, true);
+      add(parent, key, {type:'question', itemId, missing:[], title:entry.question, entry, item, findings, company,
+        nodeVersions, latest, savedSummaries, owned, related, status:plan.preview ? ['waiting','规划中']
+          : pending ? ['waiting', '待分析'] : status, pending});
       const lineage = new Set([...parentIds, id]);
       for (const child of entry.child_ids || []) {
-        question(children, treeData, treeData.nodes.find(row => row.id === child), lineage);
+        question(key, treeData, treeData.nodes.find(row => row.id === child), lineage, company);
       }
       for (const addition of owned) {
         for (const child of addition.children) {
-          question(children, treeData, {id:child.nodeId, question:child.question, check:child.check}, lineage, addition.companyId);
+          question(key, treeData, {id:child.nodeId, question:child.question, check:child.check}, lineage, addition.companyId);
         }
       }
       for (const followup of sourced) {
         const id = supplementKey(followup);
-        build(id, {type:'supplement', followup, title:'补查来源 · ' + followup.purpose,
-          status:['found','已取得']}, true);
-        children.append(controls.get(id).node);
+        add(key, id, {type:'supplement', followup, title:'补查来源 · ' + followup.purpose,
+          status:followup.noNewEvidence || ['NO_HIT','UNAVAILABLE'].includes(followup.status)
+            ? ['limited','未取得新证据'] : ['found','已取得']});
       }
       const additions = [...descriptors].filter(([,data]) => data.extra && data.rows.some(row =>
-        row.trace.leaf_ids?.includes(id) || (id === treeData.root_id && !row.trace.leaf_ids?.length &&
-          row.trace.answer_item_ids?.includes(itemId)))).map(([id]) => id);
-      for (const eid of new Set([...(entry.evidence_ids || []), ...additions])) evidence(children, eid, key);
-      parent.append(controls.get(key).node);
+        row.trace?.leaf_ids?.includes(id) || (id === treeData.root_id && !row.trace?.leaf_ids?.length &&
+          row.trace?.answer_item_ids?.includes(itemId)))).map(([id]) => id);
+      for (const eid of new Set([...(entry.evidence_ids || []), ...additions])) evidence(key, eid, key);
     }
-    const rootChildren = build('root', views.get('root'), false);
-    for (const shape of plan?.proposal?.question_trees || []) question(rootChildren, shape, shape.nodes.find(row => row.id === shape.root_id));
-    for (const id of descriptors.keys()) if (!attached.has(id)) evidence(rootChildren, id, 'root');
-    const root = el('ul', null, 'tree-children research-root');
-    root.append(controls.get('root').node);
-    tree.replaceChildren(root);
-    tree.parentElement.scrollTop = lastTreeScroll;
-    document.getElementById('tree-count').textContent = questions ? questions + ' 个问项' : '';
-    const acquisitionCount = descriptors.size ? '规划取材 ' + retrieved + ' / ' + descriptors.size : '';
-    const supplementsCount = options.nodeBoard?.supplements?.length;
-    document.getElementById('proof-count').textContent = [acquisitionCount, supplementsCount && '补查 ' + supplementsCount].filter(Boolean).join(' · ');
+    const shapes = plan?.proposal?.question_trees || [];
+    if (plan?.preview) {
+      for (const item of plan.proposal.answer_items) {
+        const shape = shapes.find(t => t.answer_item_id === item.item_id);
+        const root = shape?.nodes.find(n => n.id === shape.root_id);
+        if (root) question('root',shape,root);
+        else question('root',{answer_item_id:item.item_id, nodes:[]},{id:'@preview',question:item.question});
+      }
+    } else {
+      for (const shape of shapes) question('root', shape, shape.nodes.find(row => row.id === shape.root_id));
+      for (const id of descriptors.keys()) if (!attached.has(id)) evidence('root', id, 'root');
+    }
+    return {views, descriptors, titles, gaps, statuses, questions};
+  }
+  function readerText(text) {
+    return (text || '').replace(/```[\s\S]*?```/g,'')
+      .split(/(?<=[。！？\n])/).filter(line => !/(?:\bdef\s+\w+\s*\(|\breturn\s+\[|取数函数|计算函数|复算函数)/.test(line)).join('').trim();
+  }
+  // Keep the audit graph intact. Layout, navigation and counting all use this smaller tree.
+  function questionsOnly(graph, passages, adaptive = false) {
+    const views = new Map();
+    for (const [key, row] of graph.views) {
+      if (!['root','question'].includes(row.type)) continue;
+      const children = [], materials = [], additions = [];
+      for (const child of row.children) {
+        const data = graph.views.get(child);
+        if (data.type === 'question') children.push(child);
+        else if (data.type === 'evidence') materials.push(data);
+        else additions.push(data.followup);
+      }
+      const passage = passages?.get(row.entry?.id);
+      const materialOnly = row.latest?.length && !passage && row.latest.every(v=>v.hasConclusion === false);
+      views.set(key,{...row, children, materials, additions,
+        status:materialOnly && row.status?.[0]==='ready' ? ['found','已整理资料'] : row.status,
+        latest:row.latest?.map(v=>({...v,conclusion:readerText(!v.hasConclusion && passage || v.conclusion)})),
+        missing:(row.missing || []).map(k => graph.views.get(k))});
+    }
+    // One primary judgment belongs on the question card, not in a duplicate column.
+    const root=views.get('root');
+    if (adaptive && root?.children.length===1) {
+      const key=root.children[0], main=views.get(key);
+      if (main?.children.length) {
+        views.set('root',{...main,title:root.title,type:'root',parent:null});
+        for (const child of main.children) views.get(child).parent='root';
+        views.delete(key);
+      }
+    }
+    return {...graph, views};
+  }
 
-    function evidenceCard(parent, id) {
-      const {item, rows, extra} = descriptors.get(id);
-      const expected = statuses.get(id);
-      const gap = gaps.get(id);
-      const requirements = el('details', null, 'proof-row');
-      requirements.dataset.reading = 'requirements';
-      requirements.open = rows.length === 0;
-      requirements.append(el('summary', '取材要求与计划来源'));
-      const news = item.source_target?.kind === 'NEWS' ? item.source_target : null;
-      const start = news?.published_from && news.published_from !== '0001-01-01' ? news.published_from : '未限定起日';
-      detailList(requirements, [['公司', item.company_id], ['必要性', item.mandatory ? '必需' : '可选'],
-        ['财年', item.fiscal_year], ['用途', item.purpose], ['公式', item.formula_id],
-        ['证据用途', {DIRECT_OBSERVATION:'直接观察', INDIRECT_INDICATOR:'间接线索', COMPANY_STATEMENT:'公司陈述'}[item.evidence_role]],
-        ['发布时间', news && start + ' 至 ' + news.published_through],
-        ['计划定位', locationText(expected?.metric_location, titles)], ['检索范围', item.source_target?.query || item.query],
-        ['依赖证据', item.input_ids?.join('、')], ['规划状态', expected?.reason]]);
-      if (gap) parent.append(el('p', [gap.reason, gap.recovery].filter(Boolean).join(' · '), item.mandatory ? 'status-blocked' : 'hint'));
-      if (extra && rows[0].trace.reason) parent.append(el('p', rows[0].trace.reason, 'hint'));
-      for (const row of rows) renderRow(parent, row, titles, options.localOnly);
-      for (const id of item.input_ids || []) {
-        const related = [...views].find(([,row]) => row.type === 'evidence' && row.id === id);
-        if (!related) continue;
-        const link = el('button', '查看输入 ' + id, 'evidence-button');
-        link.type = 'button';
-        link.dataset.proofControl = id;
-        link.onclick = () => select(related[0], true);
-        parent.append(link);
-      }
-      parent.append(requirements);
-      if (!rows.length && !gap) parent.append(el('p', '该需求尚无执行回执。', 'empty'));
-    }
-    function history(parent) {
-      if (!options.records?.length) return;
-      const heading = el('h3', '已保存的记录');
-      const list = el('ol', null, 'board-records');
-      for (const row of options.records) {
-        const event = el('li');
-        if (options.animateRecords && !reading.seenRecords.has(row.key)) event.classList.add('record-arrive');
-        reading.seenRecords.add(row.key);
-        event.append(el('strong', row.title + (row.number ? ' · ' + row.number : '')), el('p', row.summary, 'hint'));
-        list.append(event);
-      }
-      parent.append(heading, list);
-    }
-    function conclusions(parent, versions) {
-      for (const [index, row] of [...versions].reverse().entries()) {
-        const entry = el('details', null, 'proof-row');
-        entry.dataset.reading = row.key;
-        entry.open = index === 0;
-        const status = row.status === 'limited' ? '有限结论' : '已采纳结论';
-        entry.append(el('summary', index === 0 ? status : '历史记录 · ' + row.number + ' · ' + status),
-          el('p', row.summary));
-        detailList(entry, (row.details || []).filter(([label]) => label === '证据采用'));
-        parent.append(entry);
-      }
-    }
-    function savedVersions(parent, rows) {
-      const revisionByCompany = latestRevisions(rows);
-      for (const row of [...rows].reverse()) {
-        const details = el('details', null, 'proof-row node-version');
-        details.dataset.reading = row.proofId;
-        details.dataset.revision = row.inputRevision;
-        details.open = revisionByCompany.get(row.companyId) === row.inputRevision;
-        const label = [row.companyId, '输入版本 ' + row.inputRevision, nodeStatus[row.status][1]].join(' · ');
-        details.append(el('summary', details.open ? label : '旧记录 · ' + label));
-        if (row.conclusion) details.append(el('p', row.conclusion));
-        for (const limit of row.limitations) details.append(el('p', limit, 'hint'));
-        detailList(details, [['证据凭据', row.sources.map(ref => ref.recordId + ' · v' + ref.version).join('、')]]);
-        parent.append(details);
-      }
-    }
-    function supplementDetail(parent, row) {
-      detailList(parent, [['所属问项', row.itemId], ['补查归属节点', row.nodeId], ['取材节点', row.sourceNodeId],
-        ['公司', row.companyId], ['触发原因', row.reason], ['核查目的', row.purpose],
-        ['取材动作', row.actionId], ['取得凭据', String(row.sourceCount) + ' 条']]);
-      if (!row.sourceRanges.length) return;
-      parent.append(el('h3', '进入本次分析的取材范围'));
-      const list = el('ul', null, 'supplement-ranges');
-      for (const range of row.sourceRanges) {
-        list.append(el('li', locationText({document_id:range.documentId, pdf_page:range.page,
-          line_start:range.firstLine, line_end:range.lastLine}, titles)));
-      }
-      parent.append(list);
-    }
-    function supplementLinks(parent, rows) {
+  function factsFor(data, graph) {
+    const facts = [];
+    for (const material of data.materials) {
+      const {item,rows} = graph.descriptors.get(material.id);
       for (const row of rows) {
-        const key = supplementKey(row);
-        if (!views.has(key)) continue;
-        const button = el('button', '查看补查来源 · ' + row.nodeId, 'evidence-button');
-        button.type = 'button';
-        button.dataset.proofControl = key;
-        button.onclick = () => select(key, true);
-        parent.append(button);
+        for (const read of row.actual_reads || []) {
+          if (read.status !== 'FOUND') continue;
+          const source = read.source_verification || {};
+          const fact = {...source, id:material.id, company:item.company_id || row.need?.company_id,
+            label:source.label || material.shortTitle, period:source.period || item.fiscal_year || '',
+            unit:source.unit === 'CNY_YUAN' ? '元' : source.unit, row:source.row || source.locator};
+          if (fact.value == null && row.adopted_amount?.standard_value != null) {
+            fact.value = row.adopted_amount.standard_value;
+            fact.unit = '元';
+          }
+          if (fact.value != null || fact.row?.text || fact.row?.pdf_page) facts.push(fact);
+          for (const hit of read.actual_sources || []) {
+            if (!hit.text && !hit.pdf_page || hit.pdf_page === fact.row?.pdf_page && hit.document_sha256 === fact.row?.document_sha256) continue;
+            facts.push({...fact,value:null,row:hit});
+          }
+          for (const result of read.calculated_values || []) {
+            if (result.value == null) continue;
+            const ratio = result.unit === 'RATIO';
+            facts.push({...fact,value:ratio ? Number(result.value)*100 : result.value,
+              unit:ratio ? '%' : result.unit === 'PERCENTAGE_POINT' ? '个百分点' : result.unit});
+          }
+        }
       }
     }
+    return facts;
+  }
+  function period(value) {
+    if (/^\d{4}1231–\d{4}1231$/.test(value)) return value.slice(0,4)+'–'+value.slice(9,13);
+    return String(value).replace(/(\d{4})(\d{2})(\d{2})/g,'$1-$2-$3')
+      .replace(/\b(20\d\d)(0[1-9]|1[0-2])\b/g,'$1年$2月');
+  }
+  function valueOf(f) {
+    if (f.display && f.category !== 'filing_cell') return f.display.replace(' %','%');
+    const number = Number(f.value);
+    if (f.unit === '元' && Math.abs(number) >= 1e8) return (number/1e8).toFixed(2)+' 亿元';
+    return (Number.isFinite(number) ? number.toLocaleString('zh-CN',{maximumFractionDigits:4}) : f.value) + (f.unit || '');
+  }
+  function linkButton(text, fn) {
+    const button = el('button',text,'material-link');
+    button.type = 'button';
+    button.onclick = fn;
+    return button;
+  }
+  function sourceText(parent, fact, runId, titles) {
+    const loc = fact.row;
+    const file=fact.category?.startsWith('material_');
+    const caption = [fact.provider, titles.get(loc?.document_id) || (file && loc?.document_id),
+      file && loc?.line_start && '第 '+loc.line_start+' 行', file && loc?.column && '第 '+loc.column+' 列', loc?.pdf_page && '第 '+loc.pdf_page+' 页',
+      fact.paragraph && '第 '+fact.paragraph+' 段', fact.version_date].filter(Boolean);
+    if (caption.length) parent.append(el('p',caption.join(' · '),'source-caption'));
+    if (loc?.text) parent.append(el('blockquote',loc.text));
+    window.addSourcePage?.(parent,runId,loc?.document_sha256,loc?.pdf_page,
+      loc?.document_id?.startsWith('web-') ? '文件' : '年报');
+    if (/^https:\/\//i.test(fact.url || '')) {
+      const a = el('a','打开原文 ↗','material-link');
+      a.href = fact.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      parent.append(a);
+    }
+  }
+
+  function renderMaterials(card,data,graph,options,plan,key) {
+    const facts = factsFor(data,graph);
+    const {reading,runId} = options;
+    const state = reading.map;
+    const figures = facts.filter(f => f.value != null);
+    const related=new Set([...(data.entry?.basedOn || []),...figures.flatMap(f=>Object.values(f.inputs || {}))]);
+    for (const id of related) {
+      for (const input of graph.descriptors.get(id)?.item?.input_ids || []) related.add(input);
+    }
+    const additional=factsFor({materials:[...related].filter(id=>graph.descriptors.has(id)).map(id=>({id}))},graph);
+    const byId = new Map([...additional,...facts].map(f => [f.id,f]));
+    const used = new Set();
+    const detail = el('section',null,'figure-detail');
+    detail.hidden = true;
+    function showValue(f, user) {
+      state.figure = [key,f.id];
+      detail.hidden = false;
+      detail.replaceChildren(el('h4',[f.product,f.label].filter(Boolean).join(' · ')),
+        el('p',[f.company,period(f.period),f.basis].filter(Boolean).join(' · '),'hint'),
+        el('strong',f.value==null ? '' : f.category === 'formula' ? valueOf(f) : numeric(f.value)+' '+(f.unit||'')));
+      if (f.formula) {
+        detail.append(el('p',f.formula.replace(/\bbefore\b/g,'基期').replace(/\bafter\b/g,'本期')));
+        for (const [label,id] of Object.entries(f.inputs || {})) {
+          const input = byId.get(id);
+          if (!input || input === f) continue;
+          const name = ({before:'基期',after:'本期'})[label] || [input.product,input.label].filter(Boolean).join(' · ');
+          detail.append(linkButton([name,period(input.period),valueOf(input)].join(' · '),()=>showValue(input,true)));
+        }
+      } else sourceText(detail,f,runId,graph.titles);
+      detail.append(linkButton('收起出处',() => {
+        detail.hidden = true; state.figure = null; options.onSave();
+        card.querySelector('[data-fact="'+CSS.escape(f.id)+'"]')?.focus({preventScroll:true});
+      }));
+      if (user) {
+        options.onReading(key);
+        detail.tabIndex = -1;
+        detail.focus({preventScroll:true});
+        const pane = document.getElementById('detail');
+        pane.scrollBy({top:detail.getBoundingClientRect().top-pane.getBoundingClientRect().top-8,
+          behavior:isReduced() ? 'instant' : 'smooth'});
+      }
+    }
+    const triggers=(data.entry?.basedOn || []).map(id=>byId.get(id)).filter(Boolean);
+    if (triggers.length) {
+      const group=fold('触发追问的资料 · '+triggers.length+' 项','triggers');
+      group.classList.add('reason-sources');
+      for (const fact of triggers) {
+        const link=linkButton([fact.company,fact.product,fact.label,period(fact.period),fact.value!=null && valueOf(fact)].filter(Boolean).join(' · '),
+          ()=>showValue(fact,true));
+        link.dataset.fact=fact.id;
+        group.append(link);
+      }
+    }
+    function figure(f, compact=false) {
+      if (!f) return el('span','—');
+      const label = compact && f.unit === '元' ? (Number(f.value)/1e8).toFixed(2) :
+        (compact && f.unit === '%' && Number(f.value)>0 ? '+' : '') + valueOf(f);
+      const button = linkButton(label,()=>showValue(f,true));
+      button.dataset.fact = f.id;
+      button.title = [f.company,period(f.period),f.product,f.label,'查看出处'].filter(Boolean).join(' · ');
+      button.setAttribute('aria-label',button.title+' '+label);
+      return button;
+    }
+    function table(parent, headers, rows) {
+      const wrap = el('div',null,'data-scroll'), grid = el('table');
+      const head = grid.createTHead().insertRow();
+      for (const text of headers) head.append(el('th',text));
+      const body = grid.createTBody();
+      for (const values of rows) {
+        const row = body.insertRow();
+        for (const value of values) {
+          const cell=row.insertCell();
+          if (/^\d{4}-\d{2}-\d{2}$/.test(value)) cell.className='calendar-date';
+          cell.append(value ?? '—');
+        }
+      }
+      wrap.append(grid); parent.append(wrap);
+    }
+    function fold(label,id) {
+      const group = el('details',null,'material-more');
+      group.append(el('summary',label)); group.dataset.reading = id;
+      card.append(group);
+      return group;
+    }
+    for (const group of window.productRows(figures)) {
+      card.append(el('h4','分产品收入 · 亿元'),el('small',[group.company,group.basis].filter(Boolean).join(' · ')));
+      const hasGrowth = group.rows.some(r => r.values[2]);
+      table(card,['产品',...group.dates.map(d => d.endsWith('1231') ? d.slice(0,4) : period(d)),...(hasGrowth?['同比']:[])],
+        group.rows.map(({name,values}) => {
+          const label = el('span',name === '产品' ? '产品合计' : name.replace(/[(（].*$/,''));
+          label.title = name;
+          return [label,...values.slice(0,hasGrowth?3:2).map(f => {if(f) used.add(f); return figure(f,true);})];
+        }));
+    }
+    card.append(detail);
+    const adopted = new Set(data.latest?.flatMap(r => r.sources?.map(s=>s.recordId) || []));
+    const rest = figures.filter(f => !used.has(f));
+    const main = rest.filter(f => !adopted.size || adopted.has(f.id));
+    const visible = main.length ? main : rest;
+    const multi = new Set(rest.map(f=>f.company)).size > 1;
+    function valuesTable(parent, entries) {
+      table(parent,['指标','期间','数值'],entries.map(f => [
+        [multi && (!data.entry?.sample || f.category !== 'formula') && f.company, f.product,f.label,f.basis].filter(Boolean).join(' · '),period(f.period),figure(f)]));
+    }
+    const primary = used.size ? [] : visible.slice(0,8);
+    if (primary.length) {
+      card.append(el('h4',data.entry?.sample ? '样本汇总' : '关键数据'));
+      valuesTable(card,primary);
+    }
+    const extra = rest.filter(f=>!primary.includes(f));
+    if (extra.length) valuesTable(fold(data.entry?.sample ? '统计与分公司数据' : used.size ? '查看增减金额和其他数据' : '更多数据','more'),extra);
+    if (data.entry?.sample) {
+      const sample = data.entry.sample;
+      table(fold('样本范围 · '+sample.length+' 家','sample'),['公司','范围','原因'],
+        sample.map(r=>[r.name,r.status,r.reason]));
+    }
+    if (state.figure?.[0] === key && byId.has(state.figure[1])) showValue(byId.get(state.figure[1]),false);
+    const excerpts = facts.filter(f => f.value == null);
+    if (excerpts.length) {
+      const parent = figures.length ? fold('查看原文片段','original') : card;
+      for (const f of excerpts) sourceText(parent,f,runId,graph.titles);
+    }
+    for (const row of data.additions) {
+      card.append(el('h4',row.purpose || '补查结果'));
+      if (row.noNewEvidence || ['NO_HIT','UNAVAILABLE'].includes(row.status))
+        card.append(el('p','补查未找到足够资料，相关判断仍受限制。','limit-copy'));
+      for (const range of row.sourceRanges || []) {
+        const doc = plan?.source_catalog?.documents?.find(d => d.document_id === range.documentId);
+        const remote = plan?.public_filing_retrieval?.find(r => r.document_id === range.documentId && r.source_confirmed);
+        window.addSourcePage?.(card,runId,doc?.document_sha256 || remote?.receipt?.sha256,range.page);
+      }
+    }
+  }
+
+  // A follow-up can add a child while its original branch is still on screen.
+  // Until a new receipt arrives, preserve the saved evidence of existing nodes.
+  function extendPlan(plan, proposal) {
+    const previous = plan.proposal.question_trees.flatMap(t=>t.nodes);
+    const byId = new Map(previous.map(n=>[n.id,n]));
+    const trees = proposal.question_trees.map(t=>({...t,nodes:t.nodes.map(n=>({...byId.get(n.id),...n}))}));
+    const present = new Set(trees.flatMap(t=>t.nodes.map(n=>n.id)));
+    if (previous.some(n=>!present.has(n.id))) return plan;
+    return {...plan,proposal:{...plan.proposal,answer_items:proposal.answer_items,question_trees:trees}};
+  }
+
+  // Eligibility describes a shared model turn, never a separate request per card.
+  // Once tool execution starts, only the named tool target is actually busy.
+  function activeStages(graph, {liveWork, nodeBoard}) {
+    const stages = new Map();
+    if (!liveWork) return stages;
+    const {role,stages:actions} = liveWork;
+    const applying = actions && Object.keys(actions).length;
+    const batch = new Set(nodeBoard?.analysisNodes);
+    for (const [key,row] of graph.views) {
+      if (!row.entry) continue;
+      const id = row.entry.id;
+      if (applying && Object.hasOwn(actions,id)) stages.set(key,actions[id]);
+      else if (applying && role==='PLANNER') stages.set(key,row.children.length ? 'waiting' : 'planned');
+      else if (role==='WRITER' && !row.latest.length && row.materials.some(m=>['found','verified'].includes(m.status[0]))) {
+        stages.set(key,'organize');
+      }
+      else if (role==='ANALYSIS' && (batch.has(id) || row.pending)) {
+        stages.set(key,applying ? 'queued' : row.children.length ? 'summarize' : 'reason');
+      }
+    }
+    if (role==='WRITER' || !stages.size || applying && ![...stages.values()].some(s=>['collect','verify','calculate'].includes(s))) {
+      const unseen = applying && Object.values(actions).find(s=>['collect','verify','calculate'].includes(s));
+      stages.set('root',unseen || (applying ? 'verify' :
+        ({PLANNER:'plan',ANALYSIS:'reason',WRITER:'write',COLLECT:'collect'})[role] || 'verify'));
+    }
+    return stages;
+  }
+
+  function render(plan, options) {
+    const graph = questionsOnly(describe(plan, options),options.passages,options.adaptive);
+    const {reading} = options;
+    const proof = document.getElementById('proof-content');
+    const panel = document.getElementById('map-timeline');
+    const state = reading.map;
+    const detail = proof.parentElement;
+    const count = [...graph.views.values()].filter(d => d.latest?.some(v => v.status !== 'OPEN') || d.savedSummaries?.length).length;
+    document.getElementById('proof-count').textContent = graph.questions ? count+' / '+graph.questions+' 问' : '';
     function select(key, user = false) {
-      const data = views.get(key);
+      const data = graph.views.get(key);
       if (!data) return;
       reading.current = key;
-      if (user) options.onReading?.(key);
-      const detailFocus = proof.contains(document.activeElement) ? document.activeElement : null;
-      const summaryKey = detailFocus?.closest('details[data-reading]')?.dataset.reading;
-      const detailButton = detailFocus?.dataset.proofControl;
-      for (const [id, ref] of controls) {
-        ref.node.dataset.selected = String(id === key);
-        ref.pick.setAttribute('aria-pressed', String(id === key));
+      if (user) {
+        state.listTop = panel.hidden ? state.listTop : detail.scrollTop;
+        state.showDetail = true;
+        if (state.figure?.[0] !== key) state.figure = null;
+        options.onReading(key);
       }
-      const card = el('div', null, 'evidence-card');
-      const label = data.type === 'root' ? '本次研究' : data.title;
-      card.append(el('h3', label));
-      if (data.type === 'root') {
-        card.append(el('p', options.meta, 'hint'), el('p', options.phase || options.emptyText, 'action-note'));
-        if (!questions && options.phase) card.append(el('p', options.emptyText, 'empty'));
-        if (options.onOverview) options.onOverview(card);
-        history(card);
-      } else if (data.type === 'question') {
-        const {entry, item, findings, nodeVersions, savedSummaries, owned, related, company, pending} = data;
-        if (pending) card.append(el('p', '待分析 · ' + pending.companyId, 'hint'));
-        if (nodeVersions.length) savedVersions(card, nodeVersions);
-        else conclusions(card, savedSummaries);
-        supplementLinks(card, [...owned, ...related]);
-        detailList(card, [['对应问项', item?.item_id], ['判断依据', entry.reason],
-          ['核查要求', entry.check || entry.combine?.check], ['缺项时的处理', entry.combine?.when_incomplete],
-          ['公司', company || item?.company_ids?.join('、')]]);
-        for (const finding of findings) card.append(el('p', finding.detail, 'status-blocked'));
-        const duplicate = plan.duplicate_leaf_refs?.[entry.id];
-        if (duplicate) card.append(el('p', '与 ' + duplicate + ' 的核查重复', 'hint'));
-        const links = el('div', null, 'question-evidence');
-        for (const child of controls.get(key).children.children) {
-          const item = views.get(child.dataset.key);
-          if (item.type !== 'evidence') continue;
-          const link = el('button', item.id.startsWith('extra/') ? item.title : item.id, 'evidence-button');
-          link.type = 'button';
-          link.dataset.proofControl = item.id;
-          link.onclick = () => select(child.dataset.key, true);
-          links.append(link);
+      window.ResearchMap.choose(key,user);
+      panel.hidden = Boolean(state.showDetail);
+      proof.hidden = !panel.hidden;
+      if (!state.showDetail) { proof.replaceChildren(); return; }
+      const active = proof.contains(document.activeElement) ? document.activeElement : null;
+      const y = detail.scrollTop;
+      const card = el('div',null,'evidence-card');
+      const back = linkButton('‹  返回研究进程',() => {
+        state.showDetail = false;
+        select(key);
+        detail.scrollTop = state.listTop || 0;
+        panel.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+        options.onSave();
+      });
+      card.append(back,el('h3',data.title));
+      if (!data.entry) {
+        card.append(el('p',options.scopeNote || options.phase || options.emptyText,'hint'));
+        options.onOverview?.(card);
+      } else {
+        const entry=data.entry;
+        const parent=graph.views.get(data.parent);
+        const context=(label,text) => {
+          if (!text) return;
+          const note=el('div',null,'judgment-note');
+          note.append(el('h4',label),el('p',readerText(text)));
+          card.append(note);
+        };
+        context('为什么追问',entry.reason);
+        const limits = new Set();
+        for (const row of data.latest) {
+          if (data.latest.length>1) card.append(el('h4',row.companyId));
+          if (row.conclusion && !(row.limitations || []).includes(row.conclusion)) {
+            if (options.adaptive && row.hasConclusion) card.append(el('h4','当前判断'));
+            card.append(el('p',row.conclusion));
+          }
+          for (const limit of row.limitations || []) limits.add(limit);
         }
-        if (links.children.length) card.append(links);
-        for (const [company, review] of Object.entries(plan.analysis_leaf_adoption || {})) {
-          const used = (review.leaves?.[entry.id]?.evidence || []).filter(row => row.used_refs?.length).map(row => row.evidence_id);
-          if (used.length) card.append(el('p', company + ' 分析已采用 ' + used.join('、'), 'hint'));
+        for (const row of data.savedSummaries) card.append(el('p',row.summary));
+        if (data.pending) card.append(el('p',options.liveWork ? '推理中' : '待分析','hint'));
+        for (const missing of data.missing) limits.add(missing.shortTitle+' · '+missing.status[1]);
+        if (limits.size) card.append(el('h4','仍缺什么'));
+        for (const limit of limits) card.append(el('p',limit,'limit-copy'));
+        if (options.adaptive) {
+          if (!data.latest.length && !entry.reason) context('核对重点',entry.check);
+          context('什么会削弱这个解释',entry.weakens);
+          if (parent?.entry) {
+            context('与上一级的关系',entry.impact);
+            const summary=parent.latest.find(row=>row.hasConclusion && row.conclusion);
+            if (summary) {
+              const result=el('details',null,'material-more');
+              result.dataset.reading='parent-result';
+              result.append(el('summary','上一级的判断'),el('p',summary.conclusion));
+              card.append(result);
+            }
+            const up=linkButton('↖ '+parent.title,()=>select(data.parent,true));
+            up.classList.add('parent-question');
+            up.title='查看上一级判断';
+            card.append(up);
+          }
+          const section=options.sections?.get(entry.id);
+          if (section) {
+            const a=el('a','阅读对应段落 ↗','passage-link');
+            a.href=section;
+            card.append(a);
+          }
         }
-      } else if (data.type === 'supplement') supplementDetail(card, data.followup);
-      else evidenceCard(card, data.id);
-      for (const details of card.querySelectorAll('details[data-reading]')) {
-        const id = JSON.stringify([key, details.dataset.reading]);
-        details.open = reading.details.get(id) ?? details.open;
-        details.querySelector('summary').addEventListener('click', () => {
-          reading.details.set(id, !details.open);
-          options.onReading?.(key);
-        });
       }
+      renderMaterials(card,data,graph,options,plan,key);
+      for (const group of card.querySelectorAll('details')) {
+        const id = JSON.stringify([key,group.dataset.reading]);
+        group.open = reading.details.get(id) || false;
+        group.querySelector('summary').onclick = () => {
+          reading.details.set(id,!group.open);
+          options.onReading(key);
+        };
+      }
+      if (!user && proof.firstElementChild?.isEqualNode(card)) return;
       proof.replaceChildren(card);
-      proof.parentElement.scrollTop = user ? 0 : lastDetailScroll;
-      if (!user && summaryKey) card.querySelector('details[data-reading="' + CSS.escape(summaryKey) + '"] > summary')?.focus({preventScroll:true});
-      if (!user && detailButton) card.querySelector('[data-proof-control="' + CSS.escape(detailButton) + '"]')?.focus({preventScroll:true});
-      if (user && matchMedia('(max-width:760px)').matches) {
-        proof.closest('section').scrollIntoView({block:'start', behavior:isReduced() ? 'instant' : 'smooth'});
-      }
+      detail.scrollTop = user ? 0 : y;
+      if (user) back.focus({preventScroll:true});
+      else if (active?.dataset.fact) card.querySelector('[data-fact="'+CSS.escape(active.dataset.fact)+'"]')?.focus({preventScroll:true});
     }
-    for (const [key, ref] of controls) {
-      const {toggle, spacer, children, pick} = ref;
-      const data = views.get(key);
-      toggle.hidden = !children.children.length;
-      spacer.hidden = !toggle.hidden;
-      function fold(open) {
-        toggle.setAttribute('aria-label', (open ? '折叠 ' : '展开 ') + data.title);
-        toggle.setAttribute('aria-expanded', String(open));
-        children.hidden = !open;
-      }
-      fold(reading.open.get(key) ?? true);
-      toggle.onclick = () => {
-        reading.follow = false;
-        reading.open.set(key, children.hidden);
-        fold(children.hidden);
-        options.onReading?.();
-      };
-      pick.onclick = () => select(key, true);
-    }
-    const latest = [...views].find(([,data]) => data.pending)?.[0];
-    const selection = reading.follow ? latest || 'root' : views.has(reading.selected) ? reading.selected : 'root';
-    select(selection);
-    if (options.animate && reading.follow && latest) {
-      controls.get(latest).node.scrollIntoView({block:'nearest', behavior:'instant'});
-    }
-    if (focusKey) tree.querySelector('[data-control="' + CSS.escape(focusKey) + '"]')?.focus({preventScroll:true});
+    select(window.ResearchMap.render(graph,options,select));
   }
-  window.ResearchTree = {render, el, isReduced};
+  window.ResearchTree = {render, describe, questionsOnly, activeStages, extendPlan, el, isReduced};
 })();

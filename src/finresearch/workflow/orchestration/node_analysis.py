@@ -42,15 +42,19 @@ def verify_gap_owner(assembler, owner):
         raise UnsafeResume('Local change differs from the original accepted OPEN proof')
     if record['node_adoption']['answer']['material_need'] != owner['need']:
         raise UnsafeResume('Follow-up need differs from its adopted request')
+    if 'read_ranges' in owner and owner['read_ranges'] != [
+            r for use in record['node_adoption']['evidence'] for r in use.get('source_ranges', ())]:
+        raise UnsafeResume('Follow-up ranges differ from the adopted excerpts')
     refs = owner['need']['target_refs']
     document, = {s['document_id'] for s in actual[0]['source_ranges'] if s['source_ref'] in refs}
     return document
 
 
 class NodeGapPending(Exception):
-    def __init__(self, owner):
+    def __init__(self, owner, *, completed=()):
         super().__init__('Registered open leaf requires local material')
         self.owner = owner
+        self.completed = completed
 
 
 def _gap_owner(store, workset, focus, identity, stamp):
@@ -65,7 +69,10 @@ def _gap_owner(store, workset, focus, identity, stamp):
     if need is None:
         return None
     change = local_refinement(artifact, workset['trees'])
+    read_ranges = [r for use in artifact['node_adoption']['evidence']
+                   for r in use.get('source_ranges', ())]
     return dict(item_id=focus['item_id'], node_id=node_id, work_item_id=identity['work_item_id'],
+                read_ranges=read_ranges,
                 proof=stamp, **({'local_refinement': change} if change is not None else {}),
                 company_id=identity['company_id'], input_revision=identity['input_revision'],
                 base_packet_sha256=focus['base_packet_sha256'], planning_sha256=workset['planning_sha256'],
@@ -161,6 +168,35 @@ def persisted_node_adoption(store, registration, content, planning_sha, item_id,
     return summary, stamp
 
 
+def material_limit(workset, item_id, node_id):
+    """Close a known gap without asking the model to invent a missing value."""
+    reason = workset.get("node_limit_reasons", {}).get(node_id)
+    rows = workset.get("leaf_evidence", {}).get(node_id)
+    if rows and not reason and all(row['kind'] in {'METRIC', 'CALCULATION'} for row in rows):
+        blocked = [r for r in rows if r['kind'] == 'CALCULATION' and r['state'] == 'NOT_COMPARABLE'
+                   and r['mandatory'] and r['calculation_limits']]
+        # Keep the company root and any text interpretation on their usual path.
+        if (blocked and any(t['answer_item_id'] == item_id and t['root_id'] != node_id for t in workset['trees'])
+                and all(r['company_id'] == workset['company_id'] and (r in blocked or
+                        r['state'] in {'AVAILABLE', 'DELIVERED'} and r['refs']) for r in rows)):
+            from finresearch.workflow.analysis.context_analysis import comparison_limit
+            detail = comparison_limit(blocked)
+            refs = [ref for row in rows if row not in blocked for ref in row['refs']]
+            summary = dict(node_id=node_id, status="LIMITED", conclusion=detail,
+                           limitations=[detail], evidence_refs=refs, source_ranges=[])
+            return summary, stable_sha256(["comparison-limit", workset["company_id"], workset["planning_sha256"],
+                                           item_id, summary, blocked])
+    if not reason or not rows or any(row.get("refs") for row in rows):
+        return None
+    from finresearch.workflow.analysis.context_analysis import node_limit_description
+    detail = node_limit_description(reason)
+    summary = dict(node_id=node_id, status="LIMITED", conclusion=detail,
+                   limitations=[detail], evidence_refs=[], source_ranges=[])
+    digest = stable_sha256(["material-limit", workset["company_id"], workset["planning_sha256"],
+                            item_id, summary, reason, [r["evidence_id"] for r in rows]])
+    return summary, digest
+
+
 def next_workset_node(store, base, workset, item_id, *, local_gaps=False, continuation=None, company_roots=False):
     """Use the same dependency walk before installing any executable company packet."""
     if base["role"] != "ANALYSIS" or workset["company_id"] != base["company_id"]:
@@ -170,7 +206,6 @@ def next_workset_node(store, base, workset, item_id, *, local_gaps=False, contin
     registered = set(store.work_ids())
     accepted = {}
     blocked = []
-    gap_owners = []
     affected = set()
     if continuation and item_id == continuation['item_id']:
         affected.add(continuation['node_id'])
@@ -205,6 +240,9 @@ def next_workset_node(store, base, workset, item_id, *, local_gaps=False, contin
                 work, carried_from = prior, continuation['input_revision']
         identity_fields = dict(node_id=node.id, work_item_id=work)
         if work not in registered:
+            if local_gaps and (limit := material_limit(workset, item_id, node.id)):
+                accepted[node.id] = limit
+                continue
             step = dict(state="READY", input=content, **identity_fields)
             if children and node.id == tree.root_id:
                 step['child_adoptions'] = [digest for _, digest in children]
@@ -229,7 +267,7 @@ def next_workset_node(store, base, workset, item_id, *, local_gaps=False, contin
                     owner = _gap_owner(store, workset, dict(item_id=item_id, input=content,
                         base_packet_sha256=base['packet_sha256']), identity, result[1])
                     if owner is not None:
-                        gap_owners.append(owner)
+                        raise NodeGapPending(owner)
             else:
                 accepted[node.id] = result
             # If interrupted after publishing the last root, recover this exact
@@ -256,7 +294,44 @@ def next_workset_node(store, base, workset, item_id, *, local_gaps=False, contin
         summary, digest = accepted[tree.root_id]
         result = dict(state="COMPLETE", result=summary)
         if company_roots:
-            result['root_proof'] = dict(item_id=item_id, validation_sha256=digest, summary=summary,
-                                        work_item_id=work, input_revision=identity['input_revision'])
+            result['root_proof'] = dict(item_id=item_id, validation_sha256=digest, summary=summary)
+            if work in registered:
+                result['root_proof'].update(work_item_id=work, input_revision=identity['input_revision'])
+            else:
+                result['root_proof']['material_limit'] = workset['node_limit_reasons'][tree.root_id]
         return result
-    return dict(state="BLOCKED", open_node_ids=blocked, **({'gap_owners': gap_owners} if gap_owners else {}))
+    return dict(state="BLOCKED", open_node_ids=blocked)
+
+
+def collect_facts(focus):
+    """A pure listing has no new claim. All references come from immediate children."""
+    import re
+    from finresearch.workflow.analysis.context_company_roots import PROGRAM_ROOTS
+    scope = focus['input']
+    combine = scope.get('combine', {})
+    if (not scope.get('children') or combine.get('direct_route_mode')
+            or focus.get('company_decision') and focus.get('company_rollup') != PROGRAM_ROOTS):
+        return None
+    check = combine.get('check', '')
+    if not (combine.get('aggregation') == 'COLLECT_FACTS'
+            or re.fullmatch(r'(?:分别|逐项|依次)(?:汇总|列出|罗列)(?:核验|核实|查证|各项|各子问题的)?(?:结果|结论|数据)[。]?', check)):
+        return None
+    if re.search(r'比较|对比|差异|高低|取舍|趋势|原因|是否|判断|解释|权衡|矛盾|优于|孰|归因|影响|哪[家个]', scope['question'] + check):
+        return None
+    children = scope['children']
+    if any(c['status'] not in {'ANSWERED', 'LIMITED'} for c in children):
+        return None
+    refs = {stable_sha256(r): r for c in children for r in c['evidence_refs']}
+    limited = any(c['status'] == 'LIMITED' for c in children) or not refs
+    return dict(node_id=scope['node_id'], status='LIMITED' if limited else 'ANSWERED',
+                conclusion=' '.join(dict.fromkeys(c['conclusion'] for c in children)),
+                limitation='部分子问题缺少可核实的依据，仅列出已确认的部分。' if limited else '',
+                evidence_refs=[refs[k] for k in sorted(refs)])
+
+
+def collection_response(focus):
+    from finresearch.storage.research_store_v2 import encoded
+    result = collect_facts(focus)
+    if not result:
+        raise UnsafeResume('The stored parent cannot be reduced from its accepted children')
+    return {'producer': 'COLLECT_FACTS', 'raw_text': encoded(result)}

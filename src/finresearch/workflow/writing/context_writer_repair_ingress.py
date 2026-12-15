@@ -8,6 +8,7 @@ import copy
 from dataclasses import dataclass
 import hashlib
 import json
+from contextlib import closing
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -148,7 +149,7 @@ def _verify(directory, artifact, conn, *, rebuild=False):
         raise UnsafeResume('Writer delta source receipt or compiled request changed')
     # The source DB is sealed as original bytes, not copied into this task.
     source_dir = ROOT/repair['source_seal']['directory']
-    with sqlite3.connect(readonly_uri(source_dir/'session.sqlite'), uri=True) as src:
+    with closing(sqlite3.connect(readonly_uri(source_dir/'session.sqlite'), uri=True)) as src:
         raw_receipt = src.execute('SELECT receipt FROM work_item WHERE id=?', (source.identity.work_item_id,)).fetchone()
         if raw_receipt is None or json.loads(raw_receipt[0]) != repair['source_receipt']:
             raise UnsafeResume('Writer inherited receipt is not the actual source receipt')
@@ -288,7 +289,7 @@ def guard_call(session, identity):
 def checked(prepared):
     if type(prepared) is not PreparedWriterRepair: raise ValueError('Explicit writer repair adapter required')
     directory = io_path(prepared.session_directory)
-    with sqlite3.connect(readonly_uri(directory/'session.sqlite'), uri=True) as conn:
+    with closing(sqlite3.connect(readonly_uri(directory/'session.sqlite'), uri=True)) as conn:
         row = _row(conn, repair_work=prepared.identity.work_item_id)
         if row is None or row['repair_identity'] != prepared.identity.model_dump(mode='json'):
             raise UnsafeResume('Writer delta lacks actual registration')

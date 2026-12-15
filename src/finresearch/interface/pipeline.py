@@ -31,7 +31,7 @@ from finresearch.workflow.orchestration.context_pipeline import (ContextPipeline
     PipelineAuthor, compile_page_requirements)
 from finresearch.workflow.experiments.experiment_calls import attach_batch
 from finresearch.workflow.orchestration.session_executor import atomic_artifact, validate_input_lock
-from finresearch.workflow.orchestration.input_check_scope import static_input_scope
+from finresearch.workflow.orchestration.input_check_scope import input_check_scope, static_input_scope
 from finresearch.workflow.orchestration.context_profiles import context_profile as select_context_profile
 from finresearch.workflow.evidence.context_requirement_store import ContextRequirementStore
 
@@ -52,7 +52,12 @@ IMPORTED_CODE = _code_inventory()
 def _check_implementation(root):
     if root != CODE_ROOT:
         raise ValueError('Source root must be the actual imported package checkout')
-    if _code_inventory() != IMPORTED_CODE:
+    if input_check_scope() is not None:
+        paths = {p.relative_to(root).as_posix() for p in (root / 'src').rglob('*.py')}
+        if paths != IMPORTED_CODE.keys():
+            raise UnsafeResume('Source inventory changed since import')
+        validate_input_lock(root, IMPORTED_CODE)
+    elif _code_inventory() != IMPORTED_CODE:
         raise UnsafeResume('Code changed since import; restart the interface process before execution')
 
 
@@ -102,6 +107,9 @@ class _AnalysisClients:
                 or identity['input_revision'] != s.store.revision
                 or stable_sha256(prepared.messages) != identity['prompt_sha256']):
             prepared = self.pipeline.assembler.load(identity['work_item_id'])
+        scope = (prepared.packet.planning_leaf_workset or {}).get('node_scope') or {}
+        if scope.get('collection') == 'COLLECT_FACTS':
+            return ReplayAnalysis(None)  # Local reduction. No external request or model budget.
         reply = self.pipeline._response(identity)
         if reply is None:
             self.pipeline.session.batch_calls.check_research_capacity()
@@ -124,6 +132,7 @@ class ResearchPipeline:
         return read_archive(source_root, directory)
 
     @classmethod
+    @static_input_scope()
     def create(cls, source_root, directory, request, envelope, *, context_profile=WORKFLOW, analysis_ingress=None,
                publication_review=None, planning_ingress=None, public_filing_policy=None):
         root, directory = io_path(source_root), io_path(directory)
@@ -247,8 +256,7 @@ class ResearchPipeline:
             maximum_message_utf8_bytes=maximum, maximum_context_utf8_bytes=maximum), contract_revision='unified_quality_1')
         self.requirements = ContextRequirementStore(self.session, self.sources) if self.profile.reviewed else None
         self.planner = ResearchPlanner(self.session, self.inputs, requirements=self.requirements,
-             allow_local_item_limits=bool((self.analysis_ingress or {}).get('company_roots'))
-             and self.inputs.public_filing_policy is None)
+             allow_local_item_limits=bool((self.analysis_ingress or {}).get('company_roots')))
         if _new:
             self.planner.start(PlanningRequest.model_validate(self.config['request']))
             if self.profile.reviewed:
@@ -286,6 +294,8 @@ class ResearchPipeline:
             self.public_filings = PublicFilingPreparation(self.session, self.sources)
         self.registries = {}
         with task_lock(self.directory / 'interface.lock'):
+            if not _new and self.public_filings is not None:
+                self.public_filings.prepare_disclosures()
             self._load_requirements()
             if not _new and self.public_filings is not None:
                 self.public_filings.prepare(self._requirement_snapshot)
@@ -426,19 +436,16 @@ class ResearchPipeline:
             retrieval = self.public_filings.status(self._requirement_snapshot)
             by_need = {use["need_id"]: row for row in retrieval for use in row["uses"]}
             for row in view["reviewed_execution"]:
-                acquired = [read for read in row["actual_reads"] if read["status"] == "FOUND"]
-                attempt = by_need.get(row["trace"]["need_id"])
+                attempt = by_need.get(row["trace"]["need_id"]) or by_need.get(row["trace"].get("evidence_id"))
                 row["public_filing_retrieval"] = attempt
-                if len(acquired) == 1:
-                    read = acquired[0]
-                    source = "CALCULATION" if row["need"]["kind"] == "CALCULATION" else "LOCAL"
-                    row["selected_material"] = {
-                        "source": attempt.get("source", "PUBLIC_FILING") if attempt else source,
-                        "action_id": read["action_id"], "refs": read["refs"],
-                    }
             view["public_filing_retrieval"] = retrieval
+        from finresearch.workflow.orchestration.material_outcomes import describe_materials
+        cached = {d['manifest']['document_id'] for d in self.inputs.registry['documents']
+                  if d['manifest']['local_path'].startswith('storage/public_filings/')}
+        describe_materials(view, cached)
         return {**value, 'planning_tree': view}
 
+    @static_input_scope()
     def register_requirements(self, company, declarations):
         with task_lock(self.directory / 'interface.lock'):
             self._check_profile()
@@ -475,6 +482,7 @@ class ResearchPipeline:
             self._load_requirements()
             return {'status': 'REGISTERED', 'company_id': company, 'registry_sha256': stable_sha256(artifact['registry'])}
 
+    @static_input_scope()
     def review_templates(self, profiles, *, expected_state_sha256):
         """Trusted operator action, separate from model replies/goal confirmation."""
         if not self.profile.reviewed:
@@ -546,6 +554,7 @@ class ResearchPipeline:
             self.session._check_inputs()
             return release(self,review_sha256,unreviewed_unit_ids,reason,disposition_id)
 
+    @static_input_scope()
     def submit(self, request_id, raw_text):
         if type(raw_text) is not str or len(raw_text.encode('utf-8')) > self.envelope['maximum_response_utf8_bytes']:
             raise ValueError('Response must be a string within the frozen byte envelope')
@@ -606,10 +615,7 @@ class ResearchPipeline:
             return self.stop_for_elapsed_time()
 
     def _advance(self):
-        from contextlib import nullcontext
-        # Public filings can fetch external bytes. Keep their original checks.
-        scope = static_input_scope() if self.public_filings is None else nullcontext()
-        with task_lock(self.directory / 'interface.lock'), scope:
+        with task_lock(self.directory / 'interface.lock'), static_input_scope():
             self._check_profile()
             _check_implementation(self.root)
             self._load_requirements()
@@ -686,7 +692,7 @@ class ResearchPipeline:
                 return self._save(stop, research_status='MATERIAL_ONLY', need_ids=need_ids)
             if self.public_filings is not None:
                 pending_filings = self.public_filings.prepare(self._requirement_snapshot, fetch=True)
-                if pending_filings:
+                if pending_filings and not self.planner.allow_local_item_limits:
                     from finresearch.workflow.orchestration.quality_preparation import PreparationQueue
                     PreparationQueue(self.engine.executor).run(planning.accepted)
                     return self._save('REQUIRED_PUBLIC_FILING_UNAVAILABLE', need_ids=list(pending_filings))

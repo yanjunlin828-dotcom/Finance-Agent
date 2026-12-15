@@ -68,7 +68,15 @@ def precheck(request: PlanningRequest, inputs: UnifiedInputs):
     date_pattern = (r"(?<!\d)(\d{4})[^\S\r\n]*[-年/.][^\S\r\n]*"
                     r"(\d+)[^\S\r\n]*[-月/.][^\S\r\n]*(\d+)(?:[^\S\r\n]*日)?")
     # Accounting endpoints and publication dates are not the information cutoff.
-    cutoffs = re.findall(r"(?:截至|截止(?:日期|至|日)?|as[_ -]?of)[\s:：]*" + date_pattern, question, re.I)
+    cutoffs = []
+    for stamp in re.finditer(date_pattern, question):
+        before, after = question[:stamp.start()], question[stamp.end():]
+        marker = re.search(r"(?:截至|截止(?:日期|至|日)?|as[_ -]?of)[\s:：]*$", before, re.I)
+        disclosure = re.match(r"\s*(?:之?前|以?前|及以前|为止)?\s*(?:已|所)?(?:公开|发布|披露)", after)
+        accounting = (re.match(r"[\s，,的]*(?!已公开|已披露)[^，。！？；\n]{0,30}(?:余额|账面价值|期末数|存量|总资产|资产负债表)", after)
+                      and not re.search(r"信息|资料|披露|数据", before[-10:]))
+        if (marker and not accounting) or (disclosure and (marker or '前' in disclosure[0])):
+            cutoffs.append(stamp.groups())
     try:
         if any(len(month) > 2 or len(day) > 2 for _, month, day in cutoffs):
             raise ValueError("Invalid date field width")
@@ -85,7 +93,7 @@ def precheck(request: PlanningRequest, inputs: UnifiedInputs):
         )
     # Mask dates only in the local fiscal-year check, leaving the original spans intact.
     period_text = re.sub(date_pattern, " ", question)
-    years = set(map(int, re.findall(r"(?<!\d)(20\d{2})(?!\d)", period_text)))
+    years = set(map(int, re.findall(r"(?<!\d)(20\d{2})(?!\d|\s*(?:[.]\d|万|亿|元|股|%|％|倍|美元|人民币))", period_text)))
     if years - set(inputs.protocol["fiscal_years"]):
         return "REJECTED", None, ("财年超出首版2023—2024范围",)
     if request.explicit_scope is not None:
@@ -311,6 +319,14 @@ class ResearchPlanner:
         if self.inputs.planning_ingress is not None:
             from finresearch.workflow.orchestration.quality_planning import planning_tree_messages
             schema, messages = planning_tree_messages(packet, self.inputs)
+            control = getattr(self.session, 'research_control', None)
+            if control is not None:
+                # A resumed planner must see the identical prompt, independent of later receipts.
+                slots = max(0, control.limits.maximum_total_model_calls - 2)
+                messages[0]['content'] += (
+                    f'\n预留规划与成稿后，分析和补查合计最多 {slots} 次。按每家公司每个节点一次估算，'
+                    '优先将相同口径的两期原值和同比放在同一叶节点，留出补查余量。'
+                    '按原问顺序先完整输出 answer_items，再顺序输出 question_trees，每棵先列父节点。')
             if self.inputs.public_filing_policy is not None:
                 approved = self.inputs.public_filing_catalog(packet.resolved_scope)
                 user_message = json.loads(messages[1]["content"])

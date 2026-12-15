@@ -11,6 +11,7 @@ from finresearch.interface.http import run_path
 from finresearch.storage.local_paths import io_path
 from finresearch.storage.session_store import UnsafeResume
 from integrations.chatgpt_subscription.ledger import Ledger
+from .titles import short_title
 
 NODES = ('plan', 'freeze', 'material', 'analysis', 'route', 'handoff', 'writer', 'publish', 'loop')
 ROLES = {'PLANNER': 'plan', 'ANALYSIS': 'analysis', 'WRITER': 'writer'}
@@ -123,7 +124,15 @@ def list_runs(root):
                     question = read(config)['request']['question']
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # A damaged run can still be selected to inspect its read error.
-            entries.append({'id': name, 'title': run_title(name, question)})
+            binding = directory / 'subscription' / 'binding.json'
+            try:
+                if binding.is_file() and read(binding)['policy']['execution_mode'] == 'SUBSCRIPTION_FIXTURE':
+                    continue
+                created = config.stat().st_mtime
+            except (OSError, ValueError, KeyError, TypeError):
+                created = 0
+            title = short_title(question) if isinstance(question, str) and question.strip() else run_title(name)
+            entries.append({'id': name, 'title': title, 'created': created, 'question': question})
     return sorted(entries, key=lambda row: (row['id'] != SUPPLEMENT_EXAMPLE, row['id']), reverse=True)
 
 
@@ -360,7 +369,14 @@ class RunView:
             self.failed_node = 'writer'
 
     def publication(self):
+        from .limited_report import article_result, limited_report
+        if self.status in {'USER_CANCELLED', 'CANCELLED', 'UNKNOWN', 'UNKNOWN_USAGE'}:
+            return
         if self.state['status'] != 'PUBLISHED':
+            if report := limited_report(self.name, self.state):
+                self.status = report['resultKind']
+                self.add('publish', report['status'], report['blocks'][0]['text'],
+                         links=[['查看' + report['status'], f'/reports/{self.name}']])
             return
         try:
             archived = ResearchPipeline.read_archive(self.root, self.directory)['publication']
@@ -377,15 +393,14 @@ class RunView:
                 result_item(p['paragraph_id'], p.get('heading') or f'第 {i} 段', p.get('text', ''))
                 for i, p in enumerate(paragraphs, 1)
             ]
-        final = output['final_state.json']
-        self.status = 'PARTIAL_PUBLISHED' if final.get('overall_status') == 'PARTIAL' else 'PUBLISHED'
+        self.status, label = article_result(output)
         report = output['report.md']
         conclusion = re.search(r'^## 研究结论\s*\n(.+?)(?=^## |\Z)', report, re.M | re.S)
         summary = (conclusion[1].strip() if conclusion else '已通过发布归档核验。')
         summary = re.sub(r'\[\^ref-\d+\]', '', summary)
         summary = re.sub(r'\\([^\w\s])', r'\1', summary)
-        self.add('publish', '归档报告', summary, [('归档核验', '通过')],
-                 [self.link('阅读完整报告', folder / 'report.md'),
+        self.add('publish', label, summary, [('归档核验', '通过')],
+                 [['阅读' + label, f'/reports/{self.name}'],
                   self.link('查看引用映射', folder / 'citation_map.json')])
 
     def build(self):
@@ -419,7 +434,8 @@ class RunView:
             origin = '真实订阅 · 规划测试' if mode == 'CHATGPT_SUBSCRIPTION_LIVE' else '订阅离线 · 规划测试'
         if self.name == SUPPLEMENT_EXAMPLE:
             origin = '离线工程样例'
-        status = {'PUBLISHED': '已发布', 'PARTIAL_PUBLISHED': '有限发布',
+        status = {'PUBLISHED': '完整文章', 'PARTIAL_PUBLISHED': '有限文章',
+                  'SOURCES_ONLY': '资料整理', 'NO_MATERIAL': '未取得可用资料',
                   'ARCHIVE_UNVERIFIED': '归档核验失败', 'CREATED': '已创建',
                   'AWAITING_RESPONSE': '等待回复'}.get(self.status, STOP_LABELS.get(self.status, self.status))
         return {'title': run_title(self.name, self.config['request']['question']),

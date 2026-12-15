@@ -4,7 +4,7 @@ One SQLite ledger owns batch reservations; task journals bind its stable call ID
 Uncertain effects retain their reservation. Sender decisions are deliberately
 outside this accounting API, so adopting a reservation never authorizes a resend.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -36,7 +36,7 @@ class ExperimentBudget:
                 if not self.path.is_file():
                     raise ValueError('批次账本缺失；保留冻结标记，禁止重置费用')
                 from finresearch.storage.sqlite_uri import readonly_uri
-                with sqlite3.connect(readonly_uri(self.path), uri=True) as reader:
+                with closing(sqlite3.connect(readonly_uri(self.path), uri=True)) as reader:
                     row = reader.execute('SELECT digest FROM batch WHERE id=1').fetchone()
                     if not row or row[0] != stable_sha256(expected):
                         raise ValueError('批次账本损坏或为空；禁止重置费用')

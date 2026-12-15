@@ -53,6 +53,31 @@ def _refs(values):
     return [unique[k] for k in sorted(unique)]
 
 
+def noncomparable_reads(unit, records, context):
+    """A verified failed ratio has a receipt but no usable numeric reference."""
+    if unit.status != 'LIMITED':
+        return {}
+    receipts = {(r['actual_need']['calculation_slot'], r['failure_type'], r['content_sha256'])
+                for r in context['canonical_packet'].get('material_results', ())
+                if r['status'] == 'UNAVAILABLE' and r['actual_need']['kind'] == 'CALCULATION'
+                and r['actual_need']['company_id'] == unit.company_id
+                and unit.item_id in r['actual_need']['answer_item_ids']
+                and r['failure_type'] in {'ZERO_DENOMINATOR', 'NEGATIVE_BASE', 'INCOMPARABLE'}}
+    if not receipts:
+        return {}
+    result = {}
+    for key, record in records.items():
+        payload = record['payload']
+        if payload['kind'] != 'CALCULATION' or record['lifecycle'] != 'CURRENT' or record['validation'] == 'REJECTED':
+            continue
+        calc = payload['calculation']
+        digest = stable_sha256([dict(record_id=record['ref']['record_id'], payload=payload)])
+        if (calc['company_id'] == unit.company_id and calc['value'] is None
+                and (payload['slot'], calc['status'], digest) in receipts):
+            result[key] = record
+    return result
+
+
 def _cited_table_values(unit, facet, context, records, relations):
     """Allow a limited numeric finding without promoting the accompanying table text to an adopted quote."""
     if ((context.get('analysis_ingress') or {}).get('schema') != LOCAL_REFINEMENT
@@ -78,6 +103,63 @@ def _cited_table_values(unit, facet, context, records, relations):
     return any(group and all(supported(region) for region in group) for group in facet['alternatives'])
 
 
+def _adopted_leaf_limits(unit, accepted, workset):
+    """Resolve the same item-owned limitations on the leaf and postorder wires."""
+    adoption = accepted['context_acceptance'].get('planning_leaf_adoption')
+    if adoption:
+        if (adoption['planning_sha256'] == workset.get('planning_sha256')
+                and adoption['company_id'] == unit.company_id):
+            for leaf, result in adoption['leaves'].items():
+                if result['answer_item_id'] == unit.item_id and result['answer']['status'] == 'LIMITED':
+                    yield leaf, [result['answer']['limitation']], stable_sha256(result)
+        return
+    for trace in accepted['normalization_map']:
+        if trace.get('kind') != 'ADOPTED_NODE_LIMITATIONS':
+            continue
+        if trace['item_id'] == unit.item_id:
+            yield trace['root_id'], [trace['root_limitation']], stable_sha256(trace)
+            for child in trace['children']:
+                yield child['node_id'], child['limitations'], child['validation_sha256']
+        for other in trace.get('other_item_roots', ()):
+            summary = other['summary']
+            if other['item_id'] == unit.item_id and summary['status'] == 'LIMITED':
+                yield summary['node_id'], summary['limitations'], other['validation_sha256']
+
+
+def _missing_input_receipt(definition, unit, commit, packet, qualifiers):
+    """A failed registered read can close its own calculation, never supply a number."""
+    workset = packet.get('planning_leaf_workset') or {}
+    if unit.status != 'LIMITED' or not unit.explanation.strip() or workset.get('company_id') != unit.company_id:
+        return None
+    slot = definition.calculation_slot
+    receipts = [r for r in packet['material_results'] if r['actual_need']['kind'] == 'CALCULATION'
+                and r['actual_need']['company_id'] == unit.company_id
+                and r['actual_need']['calculation_slot'] == slot
+                and unit.item_id in r['actual_need']['answer_item_ids']]
+    if not receipts or any(r['status'] != 'UNAVAILABLE' or r.get('refs')
+            or r['actual_need']['formula_id'] != definition.formula_id
+            or r.get('failure_type') != 'MISSING_REGISTERED_INPUT'
+            or r['content_sha256'] != stable_sha256([]) for r in receipts):
+        return None
+    if any(r['lifecycle'] == 'CURRENT' and r['payload']['kind'] == 'CALCULATION'
+           and r['payload']['slot'] == slot and r['payload']['calculation']['company_id'] == unit.company_id
+           for r in packet['records']):
+        return None
+    failed = {r['actual_need']['local_id'] for r in receipts}
+    for leaf, details, proof in _adopted_leaf_limits(unit, commit['accepted_analysis'], workset):
+        if not any(row['company_id'] == unit.company_id and row['mandatory'] and row['kind'] == 'CALCULATION'
+                   and row['state'] == 'MISSING' and failed.intersection(row['need_ids'])
+                   for row in workset['leaf_evidence'].get(leaf, ())):
+            continue
+        for qid in unit.qualifier_ids:
+            q = qualifiers[qid]
+            if (q['company_ids'] == [unit.company_id] and q['item_ids'] == [unit.item_id]
+                    and q['requirement']['reason_code'] in {'MISSING_EVIDENCE', 'SOURCE_BOUNDARY'}
+                    and q['requirement']['detail'] in details):
+                return CalculationLimitation(item_id=unit.item_id, qualifier_id=qid,
+                    node_proof_sha256=stable_sha256([leaf, proof, receipts]))
+
+
 def _calculation_limitations(definition, units, commit, context, stop, qualifiers):
     """Reuse C4 direct-child proofs already replayed by the common P3/C5 reader."""
     if (stop.get('status') != 'LIMITED_READY_FOR_WRITER'
@@ -87,11 +169,15 @@ def _calculation_limitations(definition, units, commit, context, stop, qualifier
             or commit['evaluations']['proposal']['needs']):
         return None
     packet = context['canonical_packet']
+    if len(units) == 1:
+        proof = _missing_input_receipt(definition, units[0], commit, packet, qualifiers)
+        if proof:
+            return 'ADOPTED_MISSING_CALCULATION_INPUT', proof
     workset = packet.get('planning_leaf_workset') or {}
     materials = workset.get('leaf_evidence', {})
     trace = next((r for r in commit['accepted_analysis']['normalization_map']
                   if r['kind'] == 'ADOPTED_NODE_LIMITATIONS'), None)
-    if not trace or not units or any(u.status != 'LIMITED' or u.item_id != trace['item_id'] for u in units):
+    if not trace or len(units) != 1 or any(u.status != 'LIMITED' or u.item_id != trace['item_id'] for u in units):
         return None
     unit, = units
     evaluation, = (r for r in commit['evaluations']['answer_item_evaluations'] if r['item_id'] == unit.item_id)
@@ -152,6 +238,7 @@ def assess_fulfillment(binding, units, claims, records, relations, commit, conte
     acceptance_sha = stable_sha256(commit['accepted_analysis'])
     requirements_sha = stable_sha256(compiled.model_dump(mode='json'))
     own_units = {u.item_id: u for u in units if u.company_id == company}
+    failed_ratios = {i: noncomparable_reads(u, records, context) for i, u in own_units.items()}
     items = {i.item_id: i for i in compiled.items}
     if (set(own_units) != set(items) or len(own_units) != sum(u.company_id == company for u in units)
             or revision < commit['result']['revision']
@@ -208,6 +295,9 @@ def assess_fulfillment(binding, units, claims, records, relations, commit, conte
             except ValueError as exc:
                 invalid = str(exc)
                 continue
+            # Carry only the limitation, never a number. The same period, unit,
+            # formula and input checks below apply to both sources.
+            reached.update(failed_ratios[claim['item_id']])
             for record in reached.values():
                 payload = record['payload']
                 if payload['kind'] != 'CALCULATION' or payload['slot'] != definition.calculation_slot:

@@ -249,6 +249,7 @@ def load_context(directory, identity, packet):
 
 def verify_root_children(directory, identity, packet):
     """Check the frozen direct-child commitments on registration, recovery and company replay."""
+    from finresearch.workflow.orchestration.node_analysis import material_limit
     workset = packet['planning_leaf_workset']
     focus = workset['node_scope']
     if 'other_item_roots' in focus:
@@ -262,6 +263,8 @@ def verify_root_children(directory, identity, packet):
             or [child['node_id'] for child in children] != list(node['child_ids']) or len(digests) != len(children)):
         raise UnsafeResume('Company root lacks its exact registered direct children')
     for child, digest in zip(children, digests, strict=True):
+        if material_limit(workset, focus['item_id'], child['node_id']) == (child, digest):
+            continue
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             raise UnsafeResume('Invalid direct-child proof identifier')
         record = json.loads((directory / 'analysis_validation' / (digest + '.json')).read_bytes())
@@ -279,7 +282,7 @@ def verify_root_children(directory, identity, packet):
 def verify_company_roots(directory, identity, packet, conn=None, *, limited_roots=None):
     from finresearch.workflow.evidence.context_adoption import closure
     from finresearch.workflow.evidence.context_evidence import records_by_ref
-    from finresearch.workflow.orchestration.node_analysis import company_node_work_id
+    from finresearch.workflow.orchestration.node_analysis import company_node_work_id, material_limit
     from finresearch.workflow.orchestration.planning_tree import effective_question_tree
 
     workset = packet['planning_leaf_workset']
@@ -307,6 +310,11 @@ def verify_company_roots(directory, identity, packet, conn=None, *, limited_root
 
     current = {k: r['payload'] for k, r in records_by_ref(packet).items()}
     for item, summary, stamp, other in sources:
+        if material_limit(workset, item, summary['node_id']) == (summary, stamp):
+            if other and limited_roots is not None:
+                limited_roots[item] = dict(proof_sha256=stamp, detail=summary['conclusion'],
+                    reason=workset['node_limit_reasons'][summary['node_id']])
+            continue
         if not isinstance(stamp, str) or len(stamp) != 64 or any(c not in '0123456789abcdef' for c in stamp):
             raise UnsafeResume('Invalid item proof identifier')
         record = json.loads((directory / 'analysis_validation' / (stamp + '.json')).read_bytes())
@@ -510,7 +518,7 @@ def _complete_company_wire_defaults(data, validated):
 
 
 def _decode_context(packet, context, raw_text, *, diagnostics=None, candidate_observer=None,
-                    finding_scope=False, item_scope=None):
+                    finding_scope=False, item_scope=None, observations=()):
     from finresearch.workflow.analysis.quality_model_selection import decode, handles, WIRE as LEGACY
     with diagnostic_scope(diagnostics, 'JSON_SYNTAX'):
         data = _strict_json(raw_text)
@@ -635,6 +643,8 @@ def _decode_context(packet, context, raw_text, *, diagnostics=None, candidate_ob
         if item_scope is not None:
             from finresearch.workflow.analysis.quality_model_selection import decode_item_view
             response, mapping = decode_item_view(adapter, encoded(data), item_scope)
+        elif observations:
+            response, mapping = decode(adapter, encoded(data), observations=observations)
         else:
             response, mapping = decode(adapter, encoded(data))
     from finresearch.workflow.evidence.context_adoption import candidate_view
@@ -651,7 +661,7 @@ def _decode_context(packet, context, raw_text, *, diagnostics=None, candidate_ob
                     response.model_dump(mode='json'), uses, b).model_dump(mode='json')
             interpreted.append(parse_finding_boundary(value) if wire == REVIEWED_WIRE
                                else FindingBoundary.model_validate(value))
-        boundaries = tuple(interpreted)
+        boundaries = (*interpreted, *(b for _, b in observations))
     mapping = ({'kind': 'CONTEXT_WIRE', 'wire_contract': source_wire,
                 'raw_response_sha256': hashlib.sha256(raw_text.encode()).hexdigest()}, *choice_mapping, *mapping)
     if leaf_answers is not None:
@@ -684,7 +694,7 @@ def replay_context(prepared, context, raw_text, *, diagnostics=None, candidate_o
         raw_text, completion = program_company(prepared, context, raw_text, node, diagnostics=diagnostics)
         if completion is None:
             raise ValueError('Program company handoff has no supported findings')
-        root = decode_node_answer(prepared.identity, context, raw_text, diagnostics=diagnostics)
+        root = decode_node_answer(prepared.identity, context, raw_text, diagnostics=diagnostics, completion=completion)
     elif schema.get('x-node-company-decision') == REVIEWED_WIRE:
         # Run again in the atomic commit, using the unmodified registered receipt.
         focus = context['canonical_packet']['planning_leaf_workset']['node_scope']
@@ -694,7 +704,7 @@ def replay_context(prepared, context, raw_text, *, diagnostics=None, candidate_o
         try:
             if focus.get('program_company_roots') and 'other_item_roots' in focus:
                 raw_text, completion = complete_company(prepared.identity, context, raw_text, diagnostics=diagnostics)
-            root = decode_node_answer(prepared.identity, context, raw_text, diagnostics=diagnostics)
+            root = decode_node_answer(prepared.identity, context, raw_text, diagnostics=diagnostics, completion=completion)
         except _NodeContentRejected as exc:
             if not _can_complete_limited_company_node(context, exc):
                 raise
@@ -704,8 +714,11 @@ def replay_context(prepared, context, raw_text, *, diagnostics=None, candidate_o
                                                    diagnostics=diagnostics, verified_root=limited, replace_node=True)
             if completion is None:
                 raise
-            root = decode_node_answer(prepared.identity, context, raw_text, diagnostics=diagnostics)
+            root = decode_node_answer(prepared.identity, context, raw_text, diagnostics=diagnostics, completion=completion)
     def check(response, uses, bounds, observation_boundary=None):
+        if observation_boundary is None:
+            from finresearch.contracts.context_analysis import ObservationFindingBoundary
+            observation_boundary = tuple(b for b in bounds if isinstance(b, ObservationFindingBoundary))
         with diagnostic_scope(diagnostics, 'BUSINESS_CONTRACT'):
             report = validate_response(prepared, response, context=context, observation_boundary=observation_boundary)
             if not report.accepted:
@@ -727,13 +740,17 @@ def replay_context(prepared, context, raw_text, *, diagnostics=None, candidate_o
             response, projection_map, uses, bounds, context = decode_repair(prepared, context, raw_text,
                 diagnostics=diagnostics, composition_observer=composition_observer)
         else:
-            response, projection_map, uses, bounds = decode_context(prepared.packet, context, raw_text,
-                                                                 diagnostics=diagnostics, candidate_observer=candidate_observer)
+            from finresearch.workflow.analysis.context_company_roots import adopted_observations
+            observations = adopted_observations(context, completion) if completion else ()
+            response, projection_map, uses, bounds = _decode_context(prepared.packet, context, raw_text,
+                diagnostics=diagnostics, candidate_observer=candidate_observer, observations=observations)
         if completion is not None:
             projection_map = (completion, *projection_map)
         check(response, uses, bounds)
     except (_CompanyAdoptionRejected, ValidationError) as exc:
-        if not company_completion or completion is not None:
+        # Filling omitted siblings leaves the model's own findings untouched.
+        # A rejected proposal may still be rebuilt once from verified roots.
+        if not company_completion or (completion and 'recovery' in completion):
             raise
         if isinstance(exc, ValidationError):
             # The wire and node have already passed their identity/reference
@@ -758,7 +775,8 @@ def replay_context(prepared, context, raw_text, *, diagnostics=None, candidate_o
     if root is not None:
         focus = context['canonical_packet']['planning_leaf_workset']['node_scope']
         if 'child_adoptions' in focus:
-            response, inheritance = inherit_root_limits(response, focus, root)
+            response, inheritance = inherit_root_limits(response, focus, root,
+                                                         unbound_items=(completion or {}).get('unbound_items', ()))
             projection_map += (inheritance,)
     with diagnostic_scope(diagnostics, 'INTERNAL_ERROR'):
         canonical, normalization = normalize_analysis(prepared.packet, response)
@@ -820,14 +838,18 @@ def replay_context(prepared, context, raw_text, *, diagnostics=None, candidate_o
     return canonical, (*projection_map, *normalization), proof
 
 
-def inherit_root_limits(response, focus, root):
+def inherit_root_limits(response, focus, root, *, unbound_items=()):
     """Preserve item-scoped source boundaries and their provenance in the existing company envelope."""
     from finresearch.contracts.quality_v1 import QualifierRequirement
 
     item, = (v for v in response.answer_item_evaluations if v.item_id == focus['item_id'])
     qualifiers = list(item.limitation_requirements)
     existing = {q.detail for q in qualifiers}
-    selected = {ref_key(r) for r in root['summary']['evidence_refs']}
+    # A boundary can retain the node's caveats without turning the rejected
+    # passage into a citation through the qualifier's references.
+    def citable(item_id, summary):
+        return set() if item_id in unbound_items else set(map(ref_key, summary['evidence_refs']))
+    selected = citable(item.item_id, root['summary'])
     lineage = []
     for child, digest in zip(focus['input'].get('children', ()), focus['child_adoptions'], strict=True):
         lineage.append(dict(node_id=child['node_id'], validation_sha256=digest,
@@ -854,7 +876,7 @@ def inherit_root_limits(response, focus, root):
         prior, = (v for v in response.answer_item_evaluations if v.item_id == other['item_id'])
         qualifiers = list(prior.limitation_requirements)
         existing = {q.detail for q in qualifiers}
-        selected = set(map(ref_key, summary['evidence_refs']))
+        selected = citable(prior.item_id, summary)
         for detail in summary['limitations']:
             keep(detail, summary['evidence_refs'])
         changed[prior.item_id] = prior.model_copy(update={'limitation_requirements': tuple(qualifiers)})
@@ -879,7 +901,8 @@ def _reviewed_leaf_amount(row, chosen, context):
     actual = [_slice(packet, origin) for origin in projection['manifest']['source_ranges'] if origin['source_ref'] in chosen]
     if (not _covered(_union(_cells(s) for s in reference), _union(_cells(s) for s in actual))
             or not actual):
-        raise ValueError('Reported amount lacks the delivered reviewed table')
+        raise _NodeContentRejected('NODE_EVIDENCE_UNAVAILABLE',
+                                   'Reported amount lacks the delivered reviewed table')
     cell = parse_reviewed_cell(reference, rule)
     import hashlib
     if (cell.source_range != rule.reference_value_range or cell.header_sha256 != rule.header_sha256
@@ -928,8 +951,11 @@ def _leaf_node_basis(scope, answer, context, view):
         if row['state'] == 'DELIVERED':
             # A calculation includes only this leaf's own delivered observations
             # in its verified dependency chain, even when the model omits their IDs.
-            chosen = [r for r in row['refs'] if ref_key(r) in reached and
-                      (eid in declared or (r['kind'] == 'OBSERVATION' and r in manifest['record_refs']))]
+            # An exact table row is the original source of the selected
+            # observation. Carry it only when both versions were delivered.
+            metric_source = any(metric in direct for metric in row.get('verified_metrics', ()))
+            chosen = [r for r in row['refs'] if ref_key(r) in reached and r in manifest['record_refs']
+                      and (eid in declared or r['kind'] == 'OBSERVATION' or metric_source)]
         selection = dict(evidence_id=eid, refs=chosen)
         if chosen:
             if row['company_id'] != context['canonical_packet']['company_id']:
@@ -958,9 +984,9 @@ def _leaf_node_basis(scope, answer, context, view):
                     if ref['kind'] != 'CALCULATION' or calc['status'] != 'VALID' or calc['company_id'] != row['company_id']:
                         raise ValueError('Leaf calculation is not a valid company result')
                 refs[ref_key(ref)] = ref
-        elif eid in declared or (answer.status == 'ANSWERED' and row['mandatory']):
+        elif eid in declared:
             raise _NodeContentRejected('NODE_EVIDENCE_UNAVAILABLE',
-                                       'Leaf has no verified version for its declared or mandatory evidence')
+                                       'Leaf has no verified version for its declared evidence')
         used.append(selection)
     return used, list(refs.values())
 
@@ -1006,7 +1032,7 @@ def _verified_node_company_quote(conclusion, packet, manifest, uses, company):
     raise _NodeContentRejected('NODE_REFERENCE_UNAVAILABLE', '公司归因引文与本节点已采用的公司原文或页码不符')
 
 
-def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_only=False):
+def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_only=False, completion=None):
     """Validate this node's actual contract and reconstruct its evidence use."""
     from finresearch.contracts.leaf_analysis import LOCAL_REFINEMENT, NODE_POSTORDER, UNVERIFIED_NODE_QUANTITY, BranchAnswer
     from finresearch.workflow.evidence.context_evidence import records_by_ref
@@ -1042,7 +1068,23 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
         submitted_need = data.get('material_need') if isinstance(data, dict) and not branch else None
         if isinstance(submitted_need, dict) and submitted_need.get('kind') == 'TEXT_EVIDENCE' and data.get('status') == 'OPEN':
             submitted_need.setdefault('origin', 'ANALYSIS_GAP')
-        answer = (BranchAnswer if branch else leaf_type).model_validate(data)
+            # A missing flag on a local OPEN request has the same meaning on every leaf.
+            # Ownership, admitted ranges, task scope and remaining calls are checked below.
+            if context['analysis_ingress']['schema'] == LOCAL_REFINEMENT or 'followup_calls' in focus:
+                submitted_need.setdefault('mandatory', True)
+        from pydantic import ValidationError
+        try:
+            answer = (BranchAnswer if branch else leaf_type).model_validate(data)
+        except ValidationError as exc:
+            # Reject the whole malformed answer, never silently accept extra claims.
+            key = 'node_id' if branch else 'leaf_id'
+            if (node_only and isinstance(data, dict)
+                    and data.get(key) == scope['node_id'] and 'material_need' not in data
+                    and 'company_decision' not in data
+                    and (_can_limit_node(context) or (focus.get('program_company_roots') and not branch
+                                                      and data.get('evidence_ids') == []))):
+                raise _NodeContentRejected('NODE_RESPONSE_INVALID', 'Invalid node reply') from exc
+            raise
         if (answer.node_id if branch else answer.leaf_id) != scope['node_id']:
             raise ValueError('Node answer belongs to another question')
     need = getattr(answer, 'material_need', None)
@@ -1063,14 +1105,26 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
                     raise ValueError('Local follow-up targets a record outside the delivered versions')
     view = {key: row['payload'] for key, row in records_by_ref(canonical).items()}
     limits = [answer.limitation] if answer.limitation else []
+    if not branch and _can_limit_node(context) and answer.status == 'ANSWERED':
+        blocked = [r for r in scope['evidence'] if r['kind'] == 'CALCULATION'
+                   and r['mandatory'] and r['state'] == 'NOT_COMPARABLE']
+        if blocked:
+            detail = comparison_limit(blocked)
+            limits.append(detail)
+            answer = answer.model_copy(update={'status': 'LIMITED', 'limitation': ' '.join(limits)})
     if 'followup_limit' in scope:
         limits.append(scope['followup_limit'])
     uses = []
+    carried = []
     with diagnostic_scope(diagnostics, 'REFERENCE_BINDING'):
+        if company_root:
+            from finresearch.workflow.choices.context_wire import bind_references
+            local = bind_references(decision, canonical, projection)
+            # Reviews are checked against delivery above, not counted as support.
+            company = decision.model_dump(mode='json', exclude_unset=True, exclude={'proposal': {'reviewed_refs'}})
+            cited = {ref_key(r) for r in references(company)} - local
         if branch:
             children = scope['children']
-            if answer.status == 'ANSWERED' and any(c['status'] != 'ANSWERED' for c in children):
-                raise ValueError('A parent cannot promote a limited child')
             if any(c['status'] == 'OPEN' for c in children):
                 raise ValueError('Parent cannot be adopted while a direct child remains open')
             refs = [r.model_dump(mode='json') for r in answer.evidence_refs]
@@ -1082,9 +1136,38 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
                     and any(not any(r in refs for r in c['evidence_refs']) for c in children if c['evidence_refs'])):
                 raise ValueError('Local comparison must retain evidence from each sourced child')
             limits.extend(limit for c in children for limit in c['limitations'])
+            # Earlier item roots must carry eligible calculations for later synthesis.
+            # A single root already has its company decision, so carry only what it cites.
+            candidates = []
+            if focus.get('program_company_roots'):
+                candidates = allowed
+            elif company_root and 'child_adoptions' in focus and context['analysis_ingress'].get('company_roots'):
+                candidates = [r for r in allowed
+                              if r['kind'] == 'CALCULATION' and ref_key(r) in cited and r not in refs]
+            if candidates:
+                from finresearch.workflow.analysis.context_company_roots import supported_calculations
+                carried = supported_calculations(context, focus['item_id'], refs, candidates)
+                refs.extend(carried)
         else:
             uses, refs = _leaf_node_basis(scope, answer, context, view)
+            # Check all selections first. An omitted requirement cannot grant
+            # a source or invalidate unrelated, already verified selections.
+            if answer.status == 'ANSWERED' and any(
+                    row['mandatory'] and not use['refs'] for row, use in zip(scope['evidence'], uses, strict=True)):
+                if not (refs and context['analysis_ingress']['schema'] == LOCAL_REFINEMENT
+                        and focus.get('adopted_ranges') and focus.get('program_company_roots')):
+                    raise _NodeContentRejected('NODE_EVIDENCE_UNAVAILABLE',
+                                               'Leaf has no verified version for its mandatory evidence')
+                detail = '有必要材料未引用，依赖这部分材料的判断暂不能确认。'
+                answer = answer.model_copy(update={'status': 'LIMITED',
+                    'conclusion': '仅保留已引用并核对的资料。', 'limitation': detail})
+                limits = [detail]
     with diagnostic_scope(diagnostics, 'BUSINESS_CONTRACT'):
+        if (node_only and answer.status == 'LIMITED' and not refs and not scope.get('unanswered')
+                and focus.get('program_company_roots') and context['analysis_ingress']['schema'] == LOCAL_REFINEMENT):
+            # A model-supplied caveat cannot itself authorize a fact or a
+            # waiver. Record a replayable, source-free limitation instead.
+            raise _NodeContentRejected('NODE_EVIDENCE_UNAVAILABLE', 'No cited source for this limited node')
         if unavailable := scope.get('unanswered'):
             reason = unavailable['reason']
             detail = node_limit_description(reason)
@@ -1129,7 +1212,7 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
                 statement = _CAUSE_LIMIT.sub('', statement)
             risks.extend(known_risks(statement, classes, fields, growth_gap_periods=periods))
             if risks:
-                if not (refs and focus.get('program_company_roots')
+                if not (refs and focus.get('adopted_ranges')
                         and context['analysis_ingress']['schema'] == LOCAL_REFINEMENT):
                     raise _NodeContentRejected('NODE_ASSERTION_UNVERIFIED', '；'.join(dict.fromkeys(risks)))
                 unverified_text.extend(risks)
@@ -1137,12 +1220,22 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
         limits.append(UNVERIFIED_NODE_QUANTITY)
     summary = dict(node_id=scope['node_id'], status=answer.status, conclusion=conclusion,
                    limitations=list(dict.fromkeys(limits)), evidence_refs=refs)
-    if branch and focus.get('program_company_roots'):
-        from finresearch.workflow.analysis.context_company_roots import supported_calculations
-        carried = supported_calculations(context, focus['item_id'], refs, allowed)
-        if carried:
-            refs = [*refs, *carried]
-            summary.update(evidence_refs=refs, program_calculation_refs=carried)
+    if focus.get('program_company_roots') or focus.get('adopted_ranges'):
+        if branch:
+            observed = [v for c in children for v in c.get('observations', ()) if v['ref'] in refs]
+        else:
+            observed = []
+            for use in uses:
+                for ref in use['refs']:
+                    if ref['kind'] != 'OBSERVATION':
+                        continue
+                    obs = view[ref_key(ref)]['observation']
+                    observed.append(dict(leaf_id=scope['node_id'], evidence_id=use['evidence_id'], ref=ref,
+                        metric=obs['metric_id'], year=obs['fiscal_year'], value=obs['standard_value'], unit=obs['standard_unit']))
+        if observed:
+            summary['observations'] = observed
+    if carried:
+        summary['program_calculation_refs'] = carried
     if focus.get('adopted_ranges'):
         from finresearch.workflow.projection.context_projection import adopted_source_ranges
         if branch:
@@ -1156,9 +1249,21 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
         if origins:
             unique = {stable_sha256(s): s for s in origins}
             summary['source_ranges'] = [unique[key] for key in sorted(unique)]
-    if unverified_text:
-        # Keep the separately verified source selections. Neither sentence nor
-        # the proposed follow-up can supply a fact after the text screen fails.
+    if branch and answer.status == 'ANSWERED' and any(c['status'] != 'ANSWERED' for c in children):
+        # The references and ranges have been checked. Discard the parent's
+        # overstatement, including any new qualifiers it supplied.
+        summary['limitations'] = [limit for c in children for limit in c['limitations']]
+        raise _NodeContentRejected('NODE_CHILD_LIMIT', 'A parent cannot promote a limited child',
+                                   verified=summary)
+    if need is not None and answer.status == 'OPEN' and (unverified_text or quantity_warning):
+        # A search can be valid even when the proposed interpretation isn't.
+        # Keep only the verified selection. Check the actual request below.
+        pending = '已定位原文，相关判断等待补查。'
+        limit = '补查完成前，暂不采纳本节点的解释。'
+        answer = answer.model_copy(update={'conclusion': pending, 'limitation': limit})
+        summary.update(conclusion=pending, limitations=[limit])
+    elif unverified_text:
+        # Keep the verified ranges, never the rejected prose.
         summary['limitations'] = ([limit for child in children for limit in child['limitations']]
                                   if branch else [])
         raise _NodeContentRejected('NODE_ASSERTION_TEXT_UNVERIFIED', '；'.join(dict.fromkeys(unverified_text)),
@@ -1189,8 +1294,14 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
         year, = years
         if year not in canonical['spec']['scope']['fiscal_years']:
             raise ValueError('Adopted local follow-up source is outside the task years')
+        if focus.get('followup_calls') == 0:
+            raise _NodeContentRejected('NODE_FOLLOWUP_BUDGET', 'No spare analysis call before writing',
+                                       verified=summary, evidence_ids=answer.evidence_ids)
         need = need.model_copy(update={'fiscal_year': year})
         answer = answer.model_copy(update={'material_need': need})
+        if getattr(answer, 'refinement', None) and focus.get('followup_calls', 3) < 3:
+            # One follow-up can still update the original leaf in place.
+            answer = answer.model_copy(update={'refinement': None})
         refinement = getattr(answer, 'refinement', None)
         if refinement is not None:
             from finresearch.workflow.orchestration.planning_tree import refinement_child_ids
@@ -1200,16 +1311,12 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
             if not any(row.get('source_ranges') and all(r in source_refs for r in row['refs']) for row in uses):
                 raise ValueError('Refinement requires an adopted, independently reviewable original source')
     if company_root:
-        from finresearch.workflow.choices.context_wire import bind_references
         with diagnostic_scope(diagnostics, 'REFERENCE_BINDING'):
-            local = bind_references(decision, canonical, projection)
             selected = set(map(ref_key, refs))
             for other in focus.get('other_item_roots', ()):
                 selected.update(map(ref_key, other['summary']['evidence_refs']))
-            company = decision.model_dump(mode='json', exclude_unset=True)
-            for ref in references(company):
-                if ref_key(ref) not in local and ref_key(ref) not in selected:
-                    raise ValueError('Company decision cites a version outside the adopted root')
+            if not cited <= selected:
+                raise ValueError('Company decision cites a version outside the adopted root')
             manifest = projection['manifest']
             quotes = {q for use in company['evidence_uses'] for q in use['quote_ids']}
             slices = {s for use in company['evidence_uses'] for s in use['source_slice_ids']}
@@ -1228,7 +1335,8 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
             if 'other_item_roots' in focus:
                 roots = {row['item_id']: row['summary'] for row in focus['other_item_roots']}
                 roots[focus['item_id']] = summary
-                check_company_item_basis(company, roots, manifest, canonical.get('research_needs', ()))
+                check_company_item_basis(company, roots, manifest, canonical.get('research_needs', ()),
+                                         completion=completion)
             elif len(items) != 1 or items[0]['item_id'] != focus['item_id'] or items[0]['status'] != answer.status:
                 raise ValueError('Company decision differs from the item or status of its adopted root')
             if 'child_adoptions' not in focus and (items[0]['explanation'] != answer.conclusion
@@ -1239,8 +1347,10 @@ def decode_node_answer(identity, context, raw_text, *, diagnostics=None, node_on
                 answer=answer.model_dump(mode='json'), evidence=uses, summary=summary)
 
 
-def check_company_item_basis(company, roots, manifest, needs):
+def check_company_item_basis(company, roots, manifest, needs, *, completion=None):
     """Follow each selected finding back to this item's own adopted versions and exact text intervals."""
+    unbound_items = (completion or {}).get('unbound_items', {})
+    partial_items = (completion or {}).get('limited_facets', {})
     evaluations = company['answer_item_evaluations']
     if len(evaluations) != len(roots) or {row['item_id'] for row in evaluations} != set(roots):
         raise ValueError('Company decision must evaluate every adopted item exactly once')
@@ -1263,7 +1373,11 @@ def check_company_item_basis(company, roots, manifest, needs):
     for evaluation in evaluations:
         item = evaluation['item_id']
         summary = roots[item]
-        if summary['status'] == 'OPEN' or evaluation['status'] != summary['status']:
+        expected = 'LIMITED' if item in unbound_items or item in partial_items else summary['status']
+        if item in unbound_items and (evaluation['finding_refs'] or evaluation['gap_refs']
+                                      or evaluation['explanation'] != unbound_items[item]):
+            raise ValueError('An unbound company item cannot carry a claim')
+        if summary['status'] == 'OPEN' or evaluation['status'] != expected:
             raise ValueError('Company decision differs from the status of its item root')
         selected = set(map(ref_key, summary['evidence_refs']))
         origins = summary.get('source_ranges', ())
@@ -1300,12 +1414,18 @@ def check_company_item_basis(company, roots, manifest, needs):
 
 _NODE_LIMITS = {
     'NODE_REFERENCE_UNAVAILABLE': '本节点引用未落到已交付的原文或证据版本，相关主张未采纳。',
+    'NODE_RESPONSE_INVALID': '本节点的回复格式有误，未采纳该判断。已核对的其他问题仍可使用。',
+    'NODE_CHILD_LIMIT': '部分子问题仍有限制，汇总只保留已核实的依据，暂不作完整判断。',
     'NODE_EVIDENCE_UNAVAILABLE': '本节点缺少支持结论的已核证据，保留未回答。',
     'NODE_ASSERTION_UNVERIFIED': '本节点的相关表述未能核实，保留未回答。',
     'NODE_ASSERTION_TEXT_UNVERIFIED': '本问的分析表述未能核实。已核材料仅支持原表直接披露，相关解释暂无法确认。',
     'NODE_ASSERTION_UNBOUND': '本问缺少绑定到该主张的证据，相关判断暂无法确认。',
     'NO_AUTHORIZED_NODE_FOLLOWUP': '本节点仍缺证据，当前没有可执行的已授权补查。',
+    'NODE_FOLLOWUP_BUDGET': '剩余调用需用于汇总和写作，本项未能补查。已核实的原文仍可使用。',
     'DISCLOSURE_QUERY_UNDEFINED': '本问未登记可执行的披露查询，披露问题仍未回答。',
+    'AMOUNT_RULE_UNAVAILABLE': '尚未核实原表对应行、年度列和单位，无法确认本项金额及相关比较。',
+    'MATERIAL_SOURCE_UNMAPPED': '本次资料范围没有匹配该指标和年度的来源，无法确认相应金额及依赖它的比较。',
+    'AUTHORIZED_MATERIAL_NOT_FOUND': '本问所需的指标或计算输入未通过取材核验，涉及该项的判断暂不能确认。',
     'AUTHORIZED_DISCLOSURE_NOT_FOUND': '已执行本问授权的披露查询，未取得所需证据。',
     'LOCAL_FOLLOWUP_NO_EVIDENCE': '已执行本问授权的补查，未取得足以回答该点的新证据。',
 }
@@ -1313,6 +1433,15 @@ _NODE_LIMITS = {
 
 def node_limit_description(reason):
     return _NODE_LIMITS[reason]
+
+
+def comparison_limit(rows):
+    failures = {reason for row in rows for reason in row['calculation_limits']}
+    if 'NEGATIVE_BASE' in failures:
+        return '上期为负，不列常规同比增速及依赖它的增速差。'
+    if 'ZERO_DENOMINATOR' in failures:
+        return '分母为零，相关比率无法计算。'
+    return '计算条件不满足，本项不能作可比判断。'
 
 
 def _can_limit_node(context):
@@ -1327,11 +1456,18 @@ def _can_limit_node(context):
 
 def _can_complete_limited_company_node(context, rejection):
     from finresearch.contracts.leaf_analysis import LOCAL_REFINEMENT
+    from finresearch.workflow.analysis.context_company_roots import PROGRAM_ROOTS
 
     focus = context['canonical_packet']['planning_leaf_workset']['node_scope']
     refs = (rejection.verified or {}).get('evidence_refs')
     recoverable = rejection.reason in {
-        'NODE_ASSERTION_UNBOUND', 'NODE_ASSERTION_TEXT_UNVERIFIED', 'NO_AUTHORIZED_NODE_FOLLOWUP'}
+        'NODE_ASSERTION_UNBOUND', 'NODE_ASSERTION_TEXT_UNVERIFIED', 'NODE_CHILD_LIMIT',
+        'NO_AUTHORIZED_NODE_FOLLOWUP', 'NODE_FOLLOWUP_BUDGET'}
+    # The final leaf also triggers the program rollup. Its own failed
+    # selection grants no evidence, but earlier verified roots remain valid.
+    if focus.get('company_rollup') == PROGRAM_ROOTS and rejection.reason in {
+            'NODE_REFERENCE_UNAVAILABLE', 'NODE_EVIDENCE_UNAVAILABLE', 'NODE_RESPONSE_INVALID'}:
+        recoverable = True
     return (recoverable and context['analysis_ingress']['schema'] == LOCAL_REFINEMENT
             and focus.get('program_company_roots') and focus.get('company_decision')
             and 'other_item_roots' in focus
@@ -1364,10 +1500,18 @@ def node_adoption_artifact(identity, context, receipt, *, diagnostics=None):
 
     if receipt.get('mode') != 'OFFLINE_FIXTURE' or receipt['identity'] != identity.model_dump(mode='json'):
         raise UnsafeResume('Node receipt differs from its registered offline analysis identity')
+    focus = context['canonical_packet']['planning_leaf_workset']['node_scope']
+    if focus.get('collection') == 'COLLECT_FACTS':
+        from finresearch.workflow.orchestration.node_analysis import collection_response
+        if receipt['response'] != collection_response(focus):
+            raise UnsafeResume('Collected facts differ from their direct children')
     verified = None
     evidence_ids = ()
     try:
         proof = decode_node_answer(identity, context, receipt['response']['raw_text'], diagnostics=diagnostics, node_only=True)
+        unanswered = context['canonical_packet']['planning_leaf_workset']['node_scope']['input'].get('unanswered')
+        if unanswered and proof['summary']['status'] == 'LIMITED' and not proof['summary']['evidence_refs']:
+            proof['limitation_reason'] = unanswered['reason']
         if proof['summary']['status'] == 'OPEN' and not proof['answer'].get('material_need'):
             reason = 'NO_AUTHORIZED_NODE_FOLLOWUP'
             if 'children' in context['canonical_packet']['planning_leaf_workset']['node_scope']['input']:
@@ -1393,7 +1537,7 @@ def node_adoption_artifact(identity, context, receipt, *, diagnostics=None):
                 node_adoption=proof)
 
 
-def verify_context_commit(store, conn, accepted, *, limited_roots=None):
+def verify_context_commit(store, conn, accepted, *, limited_roots=None, return_context=False):
     """Re-read persisted identity, raw receipt, messages and archive in the CAS txn."""
     work = accepted.identity.work_item_id
     row = conn.execute('SELECT payload,digest FROM packet_manifest WHERE work_id=?', (work,)).fetchone()
@@ -1439,8 +1583,19 @@ def verify_context_commit(store, conn, accepted, *, limited_roots=None):
     if (canonical != accepted.response or mapping != accepted.normalization_map
             or proof != accepted.context_acceptance):
         raise ValueError('C4接受包与原始回执/采用证明的完整复算不一致')
+    if limited_roots is not None:
+        # Only the program's replayed completion can authorize a boundary-only
+        # writing unit. Never take this flag from the model or a stale cursor.
+        from finresearch.workflow.analysis.context_company_roots import COMPLETION
+        for entry in mapping:
+            if entry.get('kind') == COMPLETION:
+                for item, detail in entry.get('unbound_items', {}).items():
+                    limited_roots[item] = dict(proof_sha256=stable_sha256(entry['roots'][item]),
+                                               reason='COMPANY_SOURCE_UNBOUND', detail=detail)
     if limited_roots is not None and any(
-            item.get('recovery') == 'UNSOURCED_NODE_LIMITED_FROM_ADOPTED_ROOTS' for item in mapping):
+            item.get('recovery') == 'UNSOURCED_NODE_LIMITED_FROM_ADOPTED_ROOTS' or
+            item.get('production') and context['canonical_packet']['planning_leaf_workset']['node_scope']['input'].get('unanswered')
+            for item in mapping):
         record = node_adoption_artifact(identity, context, receipt)
         stamp = stable_sha256(record)
         saved = directory / 'analysis_validation' / (stamp + '.json')
@@ -1450,4 +1605,4 @@ def verify_context_commit(store, conn, accepted, *, limited_roots=None):
             raise UnsafeResume('Current limited item differs from its registered proof')
         reason = node['limitation_reason']
         limited_roots[node['item_id']] = {'proof_sha256': stamp, 'reason': reason, 'detail': _NODE_LIMITS[reason]}
-    return packet
+    return (packet, context) if return_context else packet

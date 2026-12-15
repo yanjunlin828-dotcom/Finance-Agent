@@ -4,16 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>研究报告 · FinResearch</title>
+<link rel="icon" href="/demo-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/report.css">
-<script defer src="/workbench.js"></script>
+<link rel="stylesheet" href="/source-page.css">
+  <script defer src="/workbench.js"></script>
+  <script defer src="/source-page.js"></script>
 <script defer src="/report.js"></script>
 </head>
 <body>
 <header class="report-nav">
-  <a class="brand" href="/">FinResearch</a>
+  <a class="brand" href="/research"><img src="/demo-mark.svg" width="28" height="28" alt="">FinResearch</a>
   <div class="nav-actions">
     <button id="original" hidden>原始 Markdown</button>
-    <a id="return-board" href="/">返回研究流程</a>
+    <button id="export" hidden>导出</button>
+    <a id="return-board" href="/">返回研究白板</a>
   </div>
 </header>
 <main>
@@ -23,16 +27,17 @@
       <p id="report-status" class="report-status"></p>
       <h1 id="report-title"></h1>
       <p id="report-meta" class="report-meta"></p>
+      <details id="original-question" hidden><summary>查看原始问题</summary><p></p></details>
     </div>
     <div class="reading-grid">
       <article aria-labelledby="report-title">
-        <section id="limitations" class="limitations" hidden aria-label="发布范围限制"></section>
         <div id="article-body"></div>
+        <section id="limitations" class="limitations" hidden aria-label="核查范围与限制"></section>
         <details id="original-block" hidden><summary>原始 Markdown</summary><pre id="original-content"></pre></details>
       </article>
       <aside id="evidence" class="evidence" aria-labelledby="evidence-title">
         <div class="evidence-head">
-          <div><h2 id="evidence-title" tabindex="-1">数据与证据</h2><p id="evidence-context">研究总览</p></div>
+          <div><h2 id="evidence-title" tabindex="-1">数据与出处</h2><p id="evidence-context">研究总览</p></div>
           <div class="evidence-actions"><button id="overview" hidden>返回总览</button><button id="close-evidence">关闭</button></div>
         </div>
         <div id="evidence-body" class="evidence-body"></div>
@@ -40,6 +45,6 @@
     </div>
   </div>
 </main>
-<button id="mobile-evidence" class="mobile-evidence" hidden>查看数据与证据</button>
+<button id="mobile-evidence" class="mobile-evidence" hidden>查看数据与出处</button>
 </body>
 </html>

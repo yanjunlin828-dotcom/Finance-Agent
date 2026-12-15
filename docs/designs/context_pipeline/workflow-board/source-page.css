@@ -1,0 +1,22 @@
+.source-page {width:min(850px,96vw);padding:0;border:none;border-radius:12px;background:white;color:#173964;overflow:hidden;box-shadow:0 16px 70px #0b214547}
+.source-page::backdrop {background:#091d3f66}
+.source-page>div {display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid #dce5f0;font-size:14px;font-weight:600}
+.source-page button,.source-page-link {cursor:pointer;border-radius:5px;font:500 13px/1.5 "Noto Sans SC","Microsoft YaHei UI",sans-serif;color:#1551a8;background:#eef5ff;padding:6px 11px;border:1px solid #d4e3fb}
+.source-page button:first-of-type {margin-left:auto}
+.source-page-link {margin:4px 0 9px}
+.source-page button:hover,.source-page-link:hover {background:#dfeeff}
+.source-page>section {max-height:calc(90dvh - 62px);padding:14px;overflow:auto;overscroll-behavior:contain;font-size:14px}
+.source-page img {display:block;width:100%;cursor:zoom-in}
+.source-page img.full {width:auto;max-width:none;cursor:zoom-out}
+/* Both the reading page and the board keep the masthead in place across navigation. */
+@media(prefers-reduced-motion:no-preference) {
+  #load-state,#notice:not(:empty):not(.error) {animation:reading-arrival .14s ease-out .19s backwards}
+  .research-page .mast-brand,.report-nav .brand {view-transition-name:research-brand}
+  ::view-transition-group(*) {animation-duration:.22s}
+  ::view-transition-old(root),::view-transition-new(root) {animation-duration:.2s}
+  html:not(.native-arrival) #report:not([hidden]),dialog.source-page[open] {animation:reading-arrival .22s ease-out}
+}
+@keyframes reading-arrival {from {opacity:0;transform:translateY(6px)}}
+@media(prefers-reduced-motion:reduce) {
+  ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*) {animation:none!important}
+}

@@ -9,11 +9,13 @@ from urllib.parse import urlsplit
 from .archive import RunView, list_runs, run_title
 from .jobs import Jobs
 from .research import RESEARCH_ID, ResearchDesk
-from .local_revenue import list_results
+from .local_results import list_results
+from .adaptive.engine import catalog as adaptive_runs
 from finresearch.storage.session_store import UnsafeResume
 
 ASSETS = {'/': ('index.html', 'text/html'), '/board.js': ('board.js', 'text/javascript'),
           '/workbench.js': ('workbench.js', 'text/javascript'), '/board.css': ('board.css', 'text/css'),
+          '/source-page.js': ('source-page.js', 'text/javascript'), '/source-page.css': ('source-page.css', 'text/css'),
           '/report.js': ('report.js', 'text/javascript'), '/report.css': ('report.css', 'text/css'),
           '/index.html': ('index.html', 'text/html'), '/demo': ('demo.html', 'text/html'),
           '/demo.html': ('demo.html', 'text/html'), '/demo.js': ('demo.js', 'text/javascript'),
@@ -24,15 +26,19 @@ ASSETS = {'/': ('index.html', 'text/html'), '/board.js': ('board.js', 'text/java
           '/demo-mark.svg': ('demo-mark.svg', 'image/svg+xml'),
           '/research': ('research.html', 'text/html'), '/research.html': ('research.html', 'text/html'),
           '/research.js': ('research.js', 'text/javascript'), '/research-tree.js': ('research-tree.js', 'text/javascript'),
+          '/research-map.js': ('research-map.js', 'text/javascript'),
+          '/research-start.js': ('research-start.js', 'text/javascript'),
+          '/research-skyline.svg': ('research-skyline.svg', 'image/svg+xml'),
+          '/research-map.css': ('research-map.css', 'text/css'),
           '/research.css': ('research.css', 'text/css')}
 RUN_ROUTE = r'([A-Za-z0-9][A-Za-z0-9_-]{0,99})'
 
 
-def make_server(root, port=8767, *, token=None, subscription_enabled=False, candidate_subscription=None):
+def make_server(root, port=8767, *, token=None, subscription_enabled=False, candidate_subscription=None, market_sender=None):
     token = token or secrets.token_urlsafe(32)
     assets = root / 'docs/designs/context_pipeline/workflow-board'
     jobs = Jobs(root, subscription_enabled=subscription_enabled)
-    research = ResearchDesk(root, subscription=candidate_subscription)
+    research = ResearchDesk(root, subscription=candidate_subscription, market_sender=market_sender)
     subscription_preset = None
     if subscription_enabled:
         from .subscription import subscription_settings
@@ -51,9 +57,13 @@ def make_server(root, port=8767, *, token=None, subscription_enabled=False, cand
             self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('Content-Security-Policy',
                              "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-                             "style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-            self.end_headers()
-            self.wfile.write(content)
+                             "style-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+            try:
+                self.end_headers()
+                self.wfile.write(content)
+            except ConnectionError:
+                # Navigating to a report can close an in-flight snapshot read.
+                self.close_connection = True
 
         def _json(self, status, payload):
             self._send(status, json.dumps(payload, ensure_ascii=False).encode('utf-8'), 'application/json')
@@ -94,6 +104,12 @@ def make_server(root, port=8767, *, token=None, subscription_enabled=False, cand
             if not self._local():
                 return self._json(403, {'error': 'LOCAL_ORIGIN_REQUIRED'})
             path = urlsplit(self.path).path
+            if path in ('/demo','/demo.html') or (path in ('/','/index.html') and not urlsplit(self.path).query):
+                self.send_response(302)
+                self.send_header('Location', '/research' if path.startswith('/demo') else '/research?history=all')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             if path in ASSETS:
                 name, content_type = ASSETS[path]
                 return self._send(200, (assets / name).read_bytes(), content_type)
@@ -103,10 +119,24 @@ def make_server(root, port=8767, *, token=None, subscription_enabled=False, cand
                 return self._json(403, {'error': 'LOCAL_TOKEN_REQUIRED'})
             try:
                 if path == '/api/research':
-                    return self._json(200, {**research.options(), 'localRuns': list_results(root)})
+                    return self._json(200, {**research.options(), 'localRuns': list_results(root)+adaptive_runs(root)})
                 current = re.fullmatch('/api/research/(' + RESEARCH_ID + ')', path)
                 if current:
                     return self._json(200, research.snapshot(current[1]))
+                preview = re.fullmatch('/api/research/(' + RESEARCH_ID + ')/preview/([a-f0-9]{64})', path)
+                if preview:
+                    live = research.live_plans.get(preview.groups())
+                    if live is None:
+                        return self._send(204, b'', 'text/plain')
+                    return self._events(live)
+                page = re.fullmatch('/api/runs/' + RUN_ROUTE + r'/pages/([a-f0-9]{64})/([1-9][0-9]{0,4})', path)
+                if page:
+                    from .sources import page_preview
+                    try:
+                        png = page_preview(root, page[1], page[2], int(page[3]))
+                    except (FileNotFoundError, ImportError):
+                        return self._json(404, {'error': 'PAGE_NOT_AVAILABLE'})
+                    return self._send(200, png, 'image/png')
                 report = re.fullmatch('/api/runs/' + RUN_ROUTE + '/report', path)
                 if report:
                     from .report import publication_view
@@ -169,7 +199,7 @@ def make_server(root, port=8767, *, token=None, subscription_enabled=False, cand
             try:
                 size = int(self.headers.get('Content-Length', '-1'))
                 research_action = re.fullmatch('/api/research/(' + RESEARCH_ID
-                    + ')/(response|review-templates|requirements|reply|advance|example-step|subscription-step|recover-subscription)', path)
+                    + ')/(response|review-templates|requirements|reply|advance|example-step|protocol-review|subscription-step|recover-subscription)', path)
                 # Model replies may include escaped JSON and per-company evidence declarations.
                 limit = 2_000_000 if research_action or path == '/api/research' else 16_384
                 if not 0 <= size <= limit or self.headers.get_content_type() != 'application/json':
@@ -214,11 +244,19 @@ def make_server(root, port=8767, *, token=None, subscription_enabled=False, cand
 def main(root):
     parser = argparse.ArgumentParser(description='本机研究工作台')
     parser.add_argument('--port', type=int, default=8767)
-    parser.add_argument('--enable-candidate-subscription', action='store_true', help='在隔离研究页显示需逐任务授权的北方华创订阅选项')
+    parser.add_argument('--enable-candidate-subscription', action='store_true', help='在研究页启用逐任务授权的 ChatGPT 订阅自主研究')
+    parser.add_argument('--login-subscription', action='store_true', help='用官方授权页登录并获取订阅模型目录后退出')
     parser.add_argument('--enable-subscription', action='store_true', help='显示需要当次明确授权的订阅模式')
     parser.add_argument('--open-research', nargs='?', const='', metavar='RUN_ID',
                         help='在默认浏览器打开蓝白研究工作台，可指定任务名')
     args = parser.parse_args()
+    if args.login_subscription:
+        from integrations.chatgpt_subscription.account import AccountStore
+        account = AccountStore()
+        account.login()
+        account.models('main')
+        print('订阅已登录，模型目录已更新。')
+        return
     if args.open_research and not re.fullmatch(RUN_ROUTE, args.open_research):
         parser.error('研究任务名只能使用字母、数字、连字符和下划线，最多 100 字符。')
     settings = {'subscription_enabled':args.enable_subscription}

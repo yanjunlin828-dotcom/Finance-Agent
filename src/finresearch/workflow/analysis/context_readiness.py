@@ -30,6 +30,14 @@ def assess_readiness(spec, current, relations, commits, contexts, protocol, prot
     back into that stop, avoiding a circular boundary/report identity.
     """
     from finresearch.workflow.writing.context_author import build_handoff
+    from finresearch.workflow.orchestration.input_check_scope import input_check_scope
+    # Reuse only the pure projection. The caller still rechecks every original receipt.
+    scope = input_check_scope()
+    if scope is not None:
+        key = stable_sha256([spec.digest, current, relations, commits, contexts,
+                             protocol, protocol_text, stop, source_lock_sha256])
+        if scope.readiness and scope.readiness[0] == key:
+            return copy.deepcopy(scope.readiness[1])
     handoff, archive = None, None
     try:
         handoff, archive = build_handoff(spec, current, relations, commits, contexts,
@@ -49,4 +57,7 @@ def assess_readiness(spec, current, relations, commits, contexts, protocol, prot
         candidate_stop_sha256=stable_sha256(stop), accepted_commits_sha256=stable_sha256(commits),
         accepted=preflight['accepted'], blockers=tuple(sorted(set(preflight['errors']))),
         preflight=preflight)
-    return ReadinessProjection(report, handoff, archive)
+    projection = ReadinessProjection(report, handoff, archive)
+    if scope is not None:
+        scope.readiness = key, copy.deepcopy(projection)
+    return projection

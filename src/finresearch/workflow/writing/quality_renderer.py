@@ -307,6 +307,9 @@ def render_quality_article(packet, draft):
             'text': plain, 'unit_indices': [s['unit_index'] for s in spans if s['paragraph_id'] == paragraph.paragraph_id]})
         paragraphs[-1]['markdown'] = ('## ' + escape_markdown(paragraph.optional_heading) + '\n\n' if paragraph.optional_heading else '') + rendered
     body = [p['markdown'] for p in paragraphs]
+    for sample in packet.stop_detail.get('sample_coverage', ()):
+        question = next(i.question for i in packet.spec.answer_items if i.item_id == sample['item_id'])
+        body.append('**' + escape_markdown(question) + '** ' + escape_markdown(sample['detail']))
     readable = packet.context_policy.get('display_revision') == 'adopted-ranges-display-1'
     source_titles = {r.payload.locators[0].document_id: str(r.payload.fiscal_year) + '年年度报告（' + r.payload.company_id + '）'
         for r in packet.effective_records if r.payload.kind == 'EVIDENCE' and r.payload.locators}

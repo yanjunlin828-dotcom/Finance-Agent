@@ -320,8 +320,10 @@ class ContextRequirementStore:
             raise ValueError('Combined company execution exceeds the existing initial action envelope')
         base_ids = {n.local_id for n in all_base}
         planned_ids = {n.local_id for n in all_planned}
-        if (not {n.local_id for n in plan.needs} <= base_ids
-                or not {n.local_id for n in plan.planned_needs} <= planned_ids):
+        deferred = {nid for c in companies if c.execution.tree_review
+                    for nid in c.execution.tree_review.deferred_need_ids}
+        if (not {n.local_id for n in plan.needs} <= base_ids | deferred
+                or not {n.local_id for n in plan.planned_needs} <= planned_ids | deferred):
             raise ValueError('Execution must preserve accepted needs and their preparation pools')
         # Preserve accepted global priority; C2-only dependencies follow in the
         # deterministic company/compiler order. No new allocator or read pool.

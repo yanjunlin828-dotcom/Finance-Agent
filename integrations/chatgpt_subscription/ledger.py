@@ -1,5 +1,5 @@
 """Per-task external send journal, separate from the unchanged research ledger."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import sqlite3
 import time
@@ -21,7 +21,7 @@ class Ledger:
         directory=io_path(directory);database=directory/'execution.sqlite'
         if not database.is_file():raise IntegrationError('ORIGINAL_SUBSCRIPTION_AUTHORITY_MISSING_NO_RESET')
         try:
-            with sqlite3.connect(readonly_uri(database),uri=True) as conn:
+            with closing(sqlite3.connect(readonly_uri(database), uri=True)) as conn:
                 conn.execute('PRAGMA query_only=ON');conn.row_factory=sqlite3.Row
                 authority=conn.execute('SELECT * FROM authority WHERE id=1').fetchone()
                 if (authority is None or authority['digest']!=digest(expected_binding)
@@ -112,7 +112,11 @@ class Ledger:
         usage = []
         for row in rows:
             if row['receipt']:
-                usage.append(json.loads(row['receipt']).get('usage'))
+                receipt = json.loads(row['receipt'])
+                usage.append(receipt.get('usage'))
+                if self.binding['config'].get('service_tier') and receipt.get('response'):
+                    tier = receipt['response'].get('service_tier')
+                    row['response_tier'] = tier if tier in ('priority', 'fast', 'default', 'standard') else None
             for name in ('receipt','request','request_digest','receipt_digest','created'):row.pop(name)
         return {'calls': consumed, 'maximum_calls': policy['maximum_calls'], 'writer_reserved_calls':int(writer_hold),
             'started_epoch':authority['started'], 'stop':authority['stop'], 'calls_by_state':rows,

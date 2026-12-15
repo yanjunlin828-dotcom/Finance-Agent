@@ -111,7 +111,12 @@ def adopted_note_quotes(contexts, bindings, units, source_objects):
     from finresearch.workflow.evidence.evidence_units import make_unit
     result = []
     for unit in units:
-        if not bindings.get(unit.company_id) or not bindings[unit.company_id].scope_reviews:
+        binding = bindings.get(unit.company_id)
+        if not binding:
+            continue
+        segments = {r.facet_id for r in getattr(getattr(binding, 'amount_plan', None), 'rules', ())
+                    if r.item_id == unit.item_id and r.syntax == 'SEGMENT_REVENUE_CNY_1'}
+        if not binding.scope_reviews and not segments:
             continue
         context = contexts[unit.company_id]
         packet = context['canonical_packet']
@@ -119,7 +124,8 @@ def adopted_note_quotes(contexts, bindings, units, source_objects):
         requirement = next(r for r in registry.requirements if r.item_id == unit.item_id)
         reference = {s.origin.model_dump_json(): s for s in registry.slices}
         for facet in requirement.facets:
-            if facet.scope_kind != 'CLOSED_NOTE':
+            segment = facet.facet_id in segments
+            if not segment and (facet.scope_kind != 'CLOSED_NOTE' or not binding.scope_reviews):
                 continue
             ids = sorted({i for use in unit.adopted_uses if facet.facet_id in use['facet_ids']
                 for i in (*use['source_slice_ids'], *use['quote_ids'])})
@@ -129,6 +135,13 @@ def adopted_note_quotes(contexts, bindings, units, source_objects):
                 required = _union(_cells(reference[r.model_dump_json()]) for r in alternative)
                 if not _covered(required, actual):
                     continue
+                # Only an adopted complete explanation can carry disclosed
+                # percentages. Never promote a table cell to a calculated rate.
+                if segment:
+                    alternative = [r for r in alternative if re.match(
+                        r'^(?:主营业务)?分产品(?:收入)?变动说明[:：]', reference[r.model_dump_json()].text)]
+                    if len(alternative) != 1:
+                        continue
                 ranges = []
                 for target in alternative:
                     target_cells = _cells(reference[target.model_dump_json()])
@@ -148,8 +161,8 @@ def adopted_note_quotes(contexts, bindings, units, source_objects):
                 quote = make_unit([RecordVersionQuality.model_validate(r) for r in packet['records']], ordered,
                     sections=[SourceSection.model_validate(s) for s in packet['source_sections']],
                     page_line_counts=packet['page_line_counts'])
-                if quote.completeness == 'COMPLETE':
-                    result.append({'policy': 'adopted-closed-note-quote-1',
+                if quote.completeness == 'COMPLETE' and (not segment or quote.unit_type == 'PARAGRAPH'):
+                    result.append({'policy': 'adopted-product-note-1' if segment else 'adopted-closed-note-quote-1',
                         'company_id': unit.company_id, 'item_id': unit.item_id,
                         'quote': quote.model_dump(mode='json'),
                         'sources': [_slice(packet, r).model_dump(mode='json') for r in ranges]})

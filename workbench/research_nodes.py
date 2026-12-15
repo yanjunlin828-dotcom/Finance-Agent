@@ -68,6 +68,7 @@ def _version(proof_id, record, packet):
     proof = record['node_adoption']
     summary = proof['summary']
     return {**_node_key(packet), 'proofId': proof_id, 'inputRevision': packet['input_revision'],
+            'workItem': record['work_item_id'],
             'status': summary['status'], 'conclusion': summary['conclusion'], 'limitations': summary['limitations'],
             'sources': _references(summary['evidence_refs'])}
 
@@ -94,7 +95,8 @@ def _supplement(packet, tree, proofs):
     owner = _node_key(original_packet)
     key = _node_key(packet)
     if ((key['itemId'], key['companyId']) != (owner['itemId'], owner['companyId'])
-            or packet['input_revision'] <= original_packet['input_revision']):
+            or packet['input_revision'] < original_packet['input_revision']
+            or (packet['input_revision'] == original_packet['input_revision'] and not binding.get('no_new_evidence'))):
         return None
     proof = original['node_adoption']
     need = proof['answer'].get('material_need')
@@ -106,10 +108,12 @@ def _supplement(packet, tree, proofs):
         return None
     result = next((row for row in packet['material_results'] if row['action_id'] == binding['action_id']), None)
     routed_need = {**need, 'local_id': 'need-' + stable_sha256(need)[:28]}
-    if not result or result['actual_need'] != routed_need or result['status'] != 'FOUND':
+    if (not result or result['actual_need'] != routed_need
+            or result['status'] not in ('FOUND', 'NO_HIT', 'UNAVAILABLE', 'AMBIGUOUS', 'TRANSIENT_FAILURE')
+            or result['status'] != 'FOUND' and not binding.get('no_new_evidence')):
         return None
     evidence = workset['leaf_evidence'][source_node]
-    ranges = [region for row in evidence if row.get('read_origins')
+    ranges = [region for row in evidence if not binding.get('no_new_evidence') and row.get('read_origins')
               and all(ref in result['refs'] for ref in row['refs']) for region in row['required_ranges']]
     parents = {child: node.id for node in tree.nodes for child in getattr(node, 'child_ids', ())}
     ancestors = []
@@ -124,7 +128,8 @@ def _supplement(packet, tree, proofs):
                     for node in tree.nodes if node.id in child_ids]
     return {**owner, 'actionId': binding['action_id'], 'sourceNodeId': source_node,
             'previousProofId': binding['proof'], 'purpose': need['purpose'], 'reason': need['priority_reason'],
-            'status': result['status'], 'sourceRanges': _locations(ranges), 'sourceCount': len(result['refs']),
+            'status': result['status'], 'noNewEvidence': bool(binding.get('no_new_evidence')),
+            'sourceRanges': _locations(ranges), 'sourceCount': len(result['refs']),
             'ancestorIds': ancestors, 'children': children}
 
 

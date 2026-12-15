@@ -78,6 +78,12 @@ def _table_status(text):
 
 def _kind(text):
     numbers = re.findall(r'(?<!\d)\d[\d,]*\.\d{2}(?!\d)', text)
+    # A prose explanation can contain several amounts and rates. A bare
+    # numeric cell still needs a table header, period and unit.
+    if (re.match(r'^(?:主营业务)?分产品(?:收入)?变动说明[:：]', text)
+            and re.search(r'20\d{2}年.+?收入为', text, re.S) and '同比' in text
+            and not re.search(r'\d[\d,]*\.\d{2}(?!\d|\s*(?:亿?元|万元|[%％]))', text)):
+        return 'PARAGRAPH'
     return 'TABLE_REGION' if len(numbers) >= 2 else 'PARAGRAPH' if '\n' in text else 'SENTENCE'
 
 

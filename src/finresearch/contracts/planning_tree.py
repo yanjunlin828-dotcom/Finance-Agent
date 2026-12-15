@@ -165,6 +165,12 @@ class ReviewedNeedTrace(r.V2Model):
     leaf_ids: tuple[r.Identifier, ...] = ()
     evidence_id: r.Identifier | None = None
     amount_rule_id: r.Identifier | None = None
+    amount_rules_by_item: dict[r.Identifier, r.Identifier] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
+    def rule_for(self, item_id):
+        if self.amount_rules_by_item:
+            return self.amount_rules_by_item.get(item_id)
+        return self.amount_rule_id if item_id in self.answer_item_ids else None
 
 
 class TreeExecutionReview(r.V2Model):
@@ -172,6 +178,7 @@ class TreeExecutionReview(r.V2Model):
     catalog_sha256: r.Digest
     source_constraints: dict[r.Identifier, ExactSourceConstraint]
     needs: tuple[ReviewedNeedTrace, ...]
+    deferred_need_ids: tuple[r.Identifier, ...] = Field(default=(), exclude_if=lambda value: not value)
     unqueried_item_ids: tuple[r.Identifier, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
@@ -201,6 +208,7 @@ class PlanningCatalog(r.V2Model):
 class SplitCheck(r.V2Model):
     check: Text
     when_incomplete: Text
+    aggregation: Literal["COLLECT_FACTS"] | None = Field(default=None, exclude_if=lambda v: v is None)
     direct_route_mode: Literal["ANY_COMPLETE_CHILD"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
         description="Only for interchangeable direct observations: each child leaf needs all its mandatory evidence.",

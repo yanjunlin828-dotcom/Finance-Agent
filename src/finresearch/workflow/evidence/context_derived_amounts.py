@@ -32,6 +32,28 @@ class ParsedCell:
     source_issuer: str
 
 
+def income_row(text, label):
+    """Two annual columns, with the label possibly on the line above the cells."""
+    attributable = r'(?:1[、.])?归属于母公司(?:股东|所有者)的净利润'
+    names = {'净利润': r'(?:[一二三四五六七八九十]+、)?净利润',
+             '归属于母公司股东的净利润': attributable,
+             '归属于母公司所有者的净利润': attributable}
+    if label not in names:
+        return None
+    amount = r'([-+]?\d[\d,]*\.\d{2})'
+    pattern = (r'^' + names[label] + r'(?:\(净亏损以[“"][-−][”"]号填(?:列\))?)?'
+               + r'(?:[ \t]+|\n)' + amount + r'[ \t]+' + amount + r'[ \t]*$')
+    matches = list(re.finditer(pattern, text, re.M))
+    if len(matches) != 1:
+        return None
+    try:
+        for token in matches[0].groups():
+            parse_cny_cell(token)
+    except ValueError:
+        return None
+    return matches[0]
+
+
 def parse_reviewed_cell(sources, rule, *, line_allowed=None):
     """Only the declared whitespace table grammar; ambiguous layouts refuse."""
     # Frozen rules retain provenance fields. Revalidate their exact contract;
@@ -41,8 +63,54 @@ def parse_reviewed_cell(sources, rule, *, line_allowed=None):
     if not sources or len({(s.company_id, s.fiscal_year, s.origin.document_id,
                            s.origin.document_sha256, s.origin.snapshot_id) for s in sources}) != 1:
         raise ValueError('金额表格上下文不能混合主体、报告期间或来源快照')
+    if rule.syntax == 'SEGMENT_REVENUE_CNY_1':
+        from finresearch.retrieval.disclosure import segment_cells, revenue_label
+        parts = [s.text for s in sources]
+        table = segment_cells(parts, sources[0].fiscal_year)
+        key = rule.row_label, rule.fiscal_year
+        if (line_allowed is not None or not table or table[0] != rule.source_unit or key not in table[1]
+                or rule.label != revenue_label(rule.row_label) or rule.column_labels != (f'{rule.fiscal_year}年度',)):
+            raise ValueError('分产品表格、口径或金额列不匹配')
+        index, offset, literal = table[1][key]
+        source = sources[index]
+        start = source.origin.start + offset
+        cell = source.origin.model_copy(update={'start': start, 'end': start + len(literal)})
+        value = parse_cny_cell(literal)
+        return ParsedCell(cell, literal, value, standardize_cny(value, table[0]), rule.fiscal_year,
+                          'FLOW', stable_sha256(parts), source.issuer)
+    if rule.syntax == 'PRODUCT_REVENUE_CNY_1':
+        from finresearch.retrieval.disclosure import revenue_group, revenue_label
+        if len(sources) != 1 or line_allowed is not None:
+            raise ValueError('分产品取值须使用同一份独立披露表')
+        source, = sources
+        table = revenue_group(source.text)
+        if (not table or table.years[0] != source.fiscal_year or table.unit != rule.source_unit
+                or rule.column_labels != tuple(f'{year}年' for year in table.years)
+                or rule.fiscal_year != table.years[rule.value_column] or rule.row_label not in table.rows
+                or rule.label != revenue_label(rule.row_label)):
+            raise ValueError('分产品标题、期间、单位或行列不匹配')
+        literal = table.rows[rule.row_label][rule.value_column]
+        value = parse_cny_cell(literal)
+        start = source.origin.start + table.offsets[rule.row_label][rule.value_column]
+        cell = source.origin.model_copy(update={'start': start, 'end': start + len(literal)})
+        return ParsedCell(cell, literal, value, standardize_cny(value, table.unit), rule.fiscal_year,
+                          'FLOW', hashlib.sha256(source.text.encode()).hexdigest(), source.issuer)
     units, headers, rows = set(), set(), []
     for source in sources:
+        if rule.syntax == 'INCOME_CNY_1':
+            if len(rule.column_labels) != 2 or rule.value_column > 1 or rule.source_unit != '元':
+                raise ValueError('利润表只支持两期人民币元年度列')
+            match = income_row(source.text, rule.row_label)
+            if match:
+                column = rule.value_column + 1
+                first = source.line_start + source.text[:match.start()].count('\n')
+                last = source.line_start + source.text[:match.end()].count('\n')
+                if line_allowed and not all(line_allowed(source.origin.pdf_page, i) for i in range(first, last+1)):
+                    raise ValueError('利润行超出对应报表')
+                start, end = match.span(column)
+                region = source.origin.model_copy(update={'start': source.origin.start + start,
+                                                          'end': source.origin.start + end})
+                rows.append((source, region, match[column], parse_cny_cell(match[column]), False))
         if re.search(r'(?:币种|货币|单位)\s*[:：]?\s*(?:美元|港元|港币|欧元|USD|HKD|EUR)', source.text):
             raise ValueError('当前金额语法不支持外币或币种转换')
         offset = 0
@@ -66,7 +134,7 @@ def parse_reviewed_cell(sources, rule, *, line_allowed=None):
                     headers.add(content)
             leading = len(content) - len(content.lstrip())
             body = content[leading:]
-            if body.startswith(rule.row_label) and (len(body) == len(rule.row_label)
+            if rule.syntax != 'INCOME_CNY_1' and body.startswith(rule.row_label) and (len(body) == len(rule.row_label)
                     or body[len(rule.row_label)].isspace()):
                 tail = body[len(rule.row_label):]
                 amounts = []
@@ -201,6 +269,26 @@ def derive_bindings(packet, registry, plan, uses, *, projection):
         for key, sources in scopes.items():
             if _covered(required, _union(_cells(s) for s in sources)):
                 eligible.append(key)
+        # An income row and its header can be separate adopted excerpts. Keep
+        # the amount on the row's finding and share only its own frozen header.
+        if not eligible and rule.syntax == 'INCOME_CNY_1' and len(reference) == 2:
+            header, row = map(_cells, reference)
+            heading = next((s for group in scopes.values() for s in group if _covered(header, _cells(s))), None)
+            if heading:
+                for key, sources in scopes.items():
+                    if any(_covered(row, _cells(s)) for s in sources):
+                        scopes[key] = [*sources, heading]
+                        eligible.append(key)
+        if not eligible and rule.syntax == 'SEGMENT_REVENUE_CNY_1':
+            # Keep the fact attached to its amount row, with the header and note
+            # only when all parts of this exact facet were adopted by this item.
+            adopted = [s for group in scopes.values() for s in group]
+            if _covered(required, _union(_cells(s) for s in adopted)):
+                value_cells = _cells(_slice(packet, rule.reference_value_range))
+                for key, sources in scopes.items():
+                    if any(_covered(value_cells, _cells(s)) for s in sources):
+                        scopes[key] = adopted
+                        eligible.append(key)
         if not eligible:
             continue
         cell = parse_reviewed_cell(reference, rule)
@@ -224,9 +312,7 @@ def derive_bindings(packet, registry, plan, uses, *, projection):
             source_issuer=cell.source_issuer, raw_literal=cell.raw_literal,
             raw_literal_sha256=hashlib.sha256(cell.raw_literal.encode('utf-8')).hexdigest(), raw_value=cell.raw_value,
             source_unit=rule.source_unit, standard_value=cell.standard_value, header_sha256=cell.header_sha256)
-        # Each binding must be usable by its own actual finding closure. Do not
-        # merge two equivalent physical excerpts into a fictitious union of
-        # graph refs that neither finding actually adopted.
+        # Keep equivalent physical rows bound to their distinct adopted versions.
         grouped = {}
         for finding in sorted(eligible):
             actual = scopes[finding]

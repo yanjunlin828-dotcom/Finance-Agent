@@ -27,6 +27,7 @@ class CompletedObjects:
         self.awaiting_key = False
         self.quoted = self.escaped = self.in_array = False
         self.object_chars = None
+        self.tree = self.node_at = None
         self.bytes_left = 1_000_000
 
     def feed(self, text):
@@ -64,13 +65,26 @@ class CompletedObjects:
                     self.in_array = True
                 elif depth == 2 and self.in_array and char == '{':
                     self.object_chars = ['{']
+                elif self.field == 'question_trees' and self.object_chars is not None:
+                    if depth == 3 and char == '[':
+                        prefix = ''.join(self.object_chars)
+                        if re.search(r'"nodes"\s*:\s*\[$', prefix):
+                            self.tree = json.loads(prefix + ']}')
+                    elif depth == 4 and self.tree and char == '{':
+                        self.node_at = len(self.object_chars) - 1
                 self.stack.append(char)
                 if len(self.stack) > 128:
                     raise ValueError('Preview JSON too deeply nested')
             elif char in '}]':
                 if not self.stack or '{}[]'.index(char) != '{}[]'.index(self.stack.pop()) + 1:
                     raise ValueError('Preview JSON unmatched delimiter')
-                if depth == 3 and self.object_chars is not None:
+                if depth == 5 and self.node_at is not None:
+                    node = json.loads(''.join(self.object_chars[self.node_at:]))
+                    self.node_at = None
+                    yield {**self.tree, 'nodes': [node]}
+                elif depth == 4:
+                    self.tree = None
+                elif depth == 3 and self.object_chars is not None:
                     raw = ''.join(self.object_chars)
                     self.object_chars = None
                     yield json.loads(raw)
@@ -81,6 +95,81 @@ class CompletedObjects:
                 self.awaiting_key = True
             elif depth == 0 and not char.isspace():
                 raise ValueError('Preview expects JSON')
+
+
+class LivePlan:
+    """Ephemeral, one-request preview. Only completed display fields leave the server."""
+    def __init__(self, request_id):
+        self.request_id = request_id
+        self.changed = Condition()
+        self.finished = False
+        self.seq = 0
+        self.items, self.trees, self.needs = {}, {}, {}
+        self.parsers = {k: CompletedObjects(k) for k in ('answer_items', 'question_trees', 'evidence_needs')}
+
+    def snapshot(self, previous=None, timeout=8):
+        with self.changed:
+            if self.seq == previous:
+                self.changed.wait_for(lambda: self.seq != previous or self.finished, timeout)
+            proposal = dict(answer_items=list(self.items.values()), question_trees=list(self.trees.values()),
+                            evidence_needs=list(self.needs.values()))
+            return dict(seq=self.seq, requestId=self.request_id, finished=self.finished, proposal=deepcopy(proposal))
+
+    def finish(self):
+        with self.changed:
+            self.finished = True
+            self.seq += 1
+            self.changed.notify_all()
+
+    def observe(self, kind, text, visible):
+        if kind != 'response.output_text.delta' or not text or self.finished:
+            return
+        try:
+            for field, parser in self.parsers.items():
+                for obj in parser.feed(text):
+                    with self.changed:
+                        if self._add(field, obj, visible):
+                            self.seq += 1
+                            self.changed.notify_all()
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            self.parsers.clear()  # Never interrupt receipt processing for a broken preview.
+
+    def _add(self, field, obj, visible):
+        def valid(value, limit=160):
+            return isinstance(value, str) and 0 < len(value) <= limit and visible(value)
+
+        if field == 'question_trees':
+            item, root = obj.get('answer_item_id'), obj.get('root_id')
+            if not valid(item) or not valid(root) or item not in self.trees and len(self.trees) >= 48:
+                return False
+            tree = self.trees.setdefault(item, dict(answer_item_id=item, root_id=root, nodes=[]))
+            nodes = tree['nodes']
+            before = len(nodes)
+            for row in obj.get('nodes', ()):
+                key = row.get('id')
+                if (not valid(key) or not valid(row.get('question'), 600) or len(nodes) >= 48
+                        or any(n['id'] == key for n in nodes)):
+                    continue
+                node = dict(id=key, question=row['question'])
+                for link in ('child_ids', 'evidence_ids'):
+                    if isinstance(row.get(link), list):
+                        node[link] = [v for v in row[link][:80] if valid(v)]
+                nodes.append(node)
+            return len(nodes) > before
+        if field == 'answer_items':
+            key = obj.get('item_id')
+            if valid(key) and valid(obj.get('question'), 600) and key not in self.items and len(self.items) < 48:
+                self.items[key] = dict(item_id=key, question=obj['question'])
+                return True
+        else:
+            key = obj.get('id')
+            if valid(key) and key not in self.needs and len(self.needs) < 80:
+                self.needs[key] = {k: obj[k] for k in ('id','kind','purpose','metric_id','company_id')
+                                   if valid(obj.get(k), 400)}
+                if type(obj.get('fiscal_year')) is int:
+                    self.needs[key]['fiscal_year'] = obj['fiscal_year']
+                return True
+        return False
 
 
 class Progress:

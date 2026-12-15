@@ -252,6 +252,44 @@ def _assess(requirement, facets, lookup, packet, actual, calculation_slots):
         facet_status=status, semantic_certification=False)
 
 
+def node_read_registry(packet, registry):
+    """Add the exact new read as a separate obligation, never an alternative to the original ones."""
+    work = packet.get('planning_leaf_workset') or {}
+    read = work.get('node_read') or {}
+    item = read.get('protocol_item')
+    if not item:
+        return registry
+    base = EvidenceRegistry.model_validate(registry)
+    company = packet['company_id']
+    req, = [r for r in base.requirements if (r.company_id, r.item_id) == (company, item)]
+    need, = [n for n in packet['research_needs'] if stable_sha256(n) == read['need_sha256']]
+    row, = [r for r in work['leaf_evidence'][read['node_id']] if r.get('read_origins')]
+    region, = row['read_origins']
+    source = _slice(packet, region)
+    result, = [r for r in packet['material_results'] if r['action_id'] == read['action_id']]
+    if (req.authority != 'PROTOCOL' or not req.confirmed
+            or req.requirement_id != 'protocol-' + stable_sha256([company, item])[:20]
+            or need['origin'] != 'ANALYSIS_GAP' or need['kind'] != 'TEXT_EVIDENCE'
+            or need['answer_item_ids'] != [item] or need['company_id'] != company
+            or result['status'] != 'FOUND' or region['source_ref'] not in result['refs']
+            or result['actual_need'] != dict(need, local_id='need-' + read['need_sha256'][:28])
+            or row['need_ids'] != [result['actual_need']['local_id']]
+            or region['source_ref'] not in row['refs'] or source.company_id != company
+            or source.fiscal_year != need['fiscal_year']
+            or not any(s.origin.document_id == region['document_id']
+                       and s.origin.document_sha256 == region['document_sha256']
+                       and s.origin.snapshot_id == region['snapshot_id']
+                       for s in base.slices if s.company_id == company)):
+        raise ValueError('Supplement must belong to the verified question, filing and read')
+    data = base.model_dump(mode='json')
+    target, = [r for r in data['requirements'] if r['requirement_id'] == req.requirement_id]
+    target['facets'].append(dict(facet_id=row['evidence_id'], description=need['purpose'],
+        mandatory=True, scope_kind='FACT', boundary_authority='PROTOCOL', alternatives=[[region]]))
+    if not any(s.origin == source.origin for s in base.slices):
+        data['slices'].append(source.model_dump(mode='json'))
+    return EvidenceRegistry.model_validate(data)
+
+
 def reviewed_source_cells(packet, requirement, lookup, *, active_facets=(), permitted_facets=None):
     """The original exact SourceSlice allowance, shared by C3 choices and C4.
 
@@ -322,7 +360,9 @@ def _registered_slices(packet, required, *, allow_partial=False):
                     run = None
             if run is not None:
                 candidates.append(_slice(packet, full.model_copy(update={'start': run})))
-    candidates.sort(key=lambda s: (len(s.text), s.origin.model_dump_json()))
+    # An intact reviewed passage must win over a shorter overlapping excerpt.
+    # Every candidate already contains only the requested physical cells.
+    candidates.sort(key=lambda s: (len(s.text) != len(required), len(s.text), s.origin.model_dump_json()))
     pending, selected = dict(required), []
     for source in candidates:
         cells = _cells(source)
@@ -364,7 +404,9 @@ def select_quotes(packet, requirement, *, registry=None, active_facets=(), inclu
             unavailable.append(facet.facet_id)
             reasons[facet.facet_id] = 'BOUNDARY_OR_REQUIREMENT_UNKNOWN'
             continue
-        if prefer_registered and lookup is not None and requirement.confirmed:
+        protocol_text = (packet.get('planning_leaf_workset') and requirement.authority == 'PROTOCOL'
+                         and facet.scope_kind == 'FACT' and facet.boundary_authority == 'PROTOCOL')
+        if (prefer_registered or protocol_text) and lookup is not None and requirement.confirmed:
             exact = [_registered_slices(packet, _required(packet, group, lookup)) for group in facet.alternatives]
             exact = [ss for ss in exact if ss]
             if exact:

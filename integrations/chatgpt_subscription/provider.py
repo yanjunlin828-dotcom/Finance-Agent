@@ -9,6 +9,7 @@ from finresearch.contracts.planning_tree import QUESTION_TREE_V1
 from finresearch.contracts.research_v2 import PlanningRequest
 from finresearch.storage.local_paths import io_path
 from finresearch.storage.session_store import task_lock
+from finresearch.workflow.orchestration.input_check_scope import release_static_inputs
 
 from .account import AccountStore
 from .contracts import (VERSION, IntegrationError, SubscriptionConfig, SubscriptionPolicy,
@@ -32,7 +33,8 @@ def task_identity(pipeline):
 class ChatGPTSubscriptionProvider:
     @classmethod
     def create(cls, root, directory, request, envelope, config, policy, *, account_alias, model_catalog,
-               context_profile='CONTEXT_PIPELINE_OFFLINE_2',analysis_ingress='CONTEXT_ANALYSIS_CHOICES_2', planning_ingress=None):
+               context_profile='CONTEXT_PIPELINE_OFFLINE_2',analysis_ingress='CONTEXT_ANALYSIS_CHOICES_2', planning_ingress=None,
+               public_filing_policy=None):
         root,directory=io_path(root),io_path(directory)
         config=SubscriptionConfig.model_validate(config)
         policy=SubscriptionPolicy.model_validate(policy)
@@ -63,6 +65,11 @@ class ChatGPTSubscriptionProvider:
             if planning_ingress != QUESTION_TREE_V1:
                 raise IntegrationError('UNSUPPORTED_SUBSCRIPTION_PLANNING_INGRESS')
             creation['planning_ingress'] = planning_ingress
+        if public_filing_policy is not None:
+            from finresearch.workflow.orchestration.public_filings import PublicFilingPolicy
+            if planning_ingress != QUESTION_TREE_V1 or policy.purpose != 'RESEARCH':
+                raise IntegrationError('PUBLIC_SOURCES_REQUIRE_TREE_RESEARCH')
+            creation['public_filing_policy'] = PublicFilingPolicy.model_validate(public_filing_policy).model_dump(mode='json')
         # A durable, per-path creation intent precedes creation of the core run.
         init_path=root/'storage/subscription_initializations'/(digest(str(directory))+'.json')
         with task_lock(init_path.with_suffix('.lock')):
@@ -76,6 +83,7 @@ class ChatGPTSubscriptionProvider:
         evaluation=creation['policy']['purpose']=='PLANNING_EVALUATION'
         return ResearchPipeline.create(root,directory,creation['request'],creation['envelope'],
             context_profile=creation['context_profile'],analysis_ingress=creation['analysis_ingress'],
+            public_filing_policy=creation.get('public_filing_policy'),
             planning_ingress=creation.get('planning_ingress', QUESTION_TREE_V1 if evaluation else None))
 
     @classmethod
@@ -114,7 +122,7 @@ class ChatGPTSubscriptionProvider:
             if (pipeline.config['request']!=expected or pipeline.envelope!=creation['envelope']
                     or pipeline.config['workflow'] != creation['context_profile']
                     or pipeline.config.get('planning_ingress') != planning or pipeline.config.get('analysis_ingress') != analysis
-                    or 'public_filing_policy' in pipeline.config
+                    or pipeline.config.get('public_filing_policy') != creation.get('public_filing_policy')
                     or (directory/'provider').exists()):
                 raise IntegrationError('PARTIAL_INITIALIZATION_NOT_SAFE_TO_COMPLETE')
             if (directory/'subscription/execution.sqlite').is_file():
@@ -235,6 +243,7 @@ class ChatGPTSubscriptionProvider:
                 body=request_body(self.config,pending)
                 self.ledger.check_capacity(role)
                 self._check_cancelled()
+                release_static_inputs()
                 token=None
                 if self.policy.execution_mode=='SUBSCRIPTION_FIXTURE':
                     if not callable(fixture_sender) or accounts is not None:

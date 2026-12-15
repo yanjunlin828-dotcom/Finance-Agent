@@ -294,12 +294,16 @@ class ResearchRouter:
         """
         needs = tuple(self.session.codec.need.model_validate(n) for n in raw_needs)
         scoped = tuple(n.model_copy(update={"local_id":"need-"+stable_sha256(n.model_dump(mode="json"))[:28]}) for n in needs)
-        windows = {}
+        windows, unavailable = {}, []
         for n in scoped:
             if n.kind == "EXTEND_EXCERPT":
-                windows[n.local_id] = self._windows(n)
-                if not windows[n.local_id]:
-                    return {"status":"LIMITED", "reason":"NO_REGISTERED_EXPANSION", "original_needs":[n.model_dump(mode="json") for n in needs]}
+                if candidates := self._windows(n):
+                    windows[n.local_id] = candidates
+                else:
+                    unavailable.append(n.local_id)
+        scoped = tuple(n for n in scoped if n.local_id not in unavailable)
+        if unavailable and not scoped:
+            return {"status":"LIMITED", "reason":"NO_REGISTERED_EXPANSION", "original_needs":[n.model_dump(mode="json") for n in needs]}
         original, groups = self.executor._compile(plan.spec, scoped, windows)
         controls = [n for n in original if n.kind in {"HUMAN_REVIEW","CLARIFICATION"}]
         if controls:
@@ -348,6 +352,7 @@ class ResearchRouter:
             return {"status":"LIMITED", "reason":"ACTION_LIMIT" if remaining <= 0 else "NO_ACTIONABLE_REGISTERED_READ",
                     "original_needs":[n.model_dump(mode="json") for n in needs]}
         return {"status":"READY", "needs":[n.model_dump(mode="json") for n in selected],
+            **({"unavailable_expansions": unavailable} if unavailable else {}),
             "read_windows":selected_windows, "new_signatures":signatures, "deferred":deferred,
             "original_needs":[n.model_dump(mode="json") for n in needs]}
 

@@ -19,7 +19,7 @@ from finresearch.storage.session_store import task_lock, UnsafeResume
 from finresearch.workflow.projection.analysis_packets import measure_messages
 from finresearch.workflow.evidence.context_evidence import ref_key, quote_ranges, _slice
 from finresearch.workflow.projection.context_projection import _directory
-from finresearch.workflow.analysis.context_analysis import load_context, verify_context_commit
+from finresearch.workflow.analysis.context_analysis import verify_context_commit
 from finresearch.workflow.projection.quality_projection import answer_projection
 from finresearch.workflow.orchestration.session_executor import atomic_artifact
 from finresearch.workflow.analysis.context_fulfillment import accepted_closure as _closure, number_slot_id, assess_fulfillment
@@ -149,8 +149,13 @@ def build_handoff(spec, current, relations, commits, contexts, protocol, protoco
     reviewed = protocol.get('context_profile') == REVIEWED_CONTEXT_PROFILE
     bindings, numeric_attributions, numeric_sources = {}, {}, {}
     spec_raw = spec.model_dump(mode='json')
+    unavailable = stop.get('stop_detail', {}).get('unavailable_items', ())
+    absent = {entry['company_id'] for entry in unavailable}
+    if absent and (not reviewed or stop['status'] != 'LIMITED_READY_FOR_WRITER'
+                   or not commits or absent.intersection(commits)):
+        raise ValueError('缺资料的公司只能随已有正式分析的有限报告交接')
     for company in spec.scope.companies:
-        if not any(company in i.company_ids for i in spec.answer_items):
+        if company in absent or not any(company in i.company_ids for i in spec.answer_items):
             continue
         commit, context = commits[company], contexts[company]
         if context['canonical_packet']['spec'] != spec_raw:
@@ -249,7 +254,10 @@ def build_handoff(spec, current, relations, commits, contexts, protocol, protoco
                             if (number['record_ref'] != direct['observation_ref']
                                     or number['attribution'] != direct['number_source']):
                                 raise ValueError('C5单值数字槽与C4原表观察证明不符')
-                            sources = (_slice(context['canonical_packet'], direct['row_range']),)
+                            if direct.get('row_range'):
+                                sources = (_slice(context['canonical_packet'], direct['row_range']),)
+                            elif not dependencies[ref_key(direct['statement_ref'])]['payload'].get('statement'):
+                                raise ValueError('C5单值金额缺少已核报表字段')
                             single_observation_slots.add(number['number_slot_id'])
                         for source in sources:
                             identifier = 'numeric-source-' + stable_sha256(source.model_dump(mode='json', exclude={'text'}))[:32]
@@ -260,7 +268,7 @@ def build_handoff(spec, current, relations, commits, contexts, protocol, protoco
                         number_sources.update(identifiers)
                     from finresearch.workflow.writing.context_author_amounts import select_amounts
                     derived, derived_sources = select_amounts(amounts, amount_roots, amount_proof_sha,
-                        company, item.item_id, dependencies, context, source_specs)
+                        company, item.item_id, dependencies, context, source_specs, item_sources=reached)
                     numbers.extend(derived)
                     number_sources.update(derived_sources)
                     years = sorted(set(years) | {n['fiscal_year'] for n in derived})
@@ -351,9 +359,21 @@ def build_handoff(spec, current, relations, commits, contexts, protocol, protoco
                     if ref_key(relation['judgment_ref']) in reached]} if reviewed else {})))
             parent_items.setdefault((company, item.parent_requirement_id), []).append(item.item_id)
     explanations = ()
+    for entry in unavailable:
+        # No synthetic finding, claim, citation or accepted commit for a missing firm.
+        # Attach the gap to the shared question, or to the report if it has no peer.
+        item = entry['item_id']
+        shared = any(c['item_id'] == item for c in claims.values())
+        identifier = 'qual-' + stable_sha256([spec.digest, entry])[:32]
+        detail = f"{entry['company_id']} 未取得可核对的资料，无法回答“{entry['question']}”中涉及该公司的部分，也无法据此比较。"
+        qualifiers[identifier] = dict(qualifier_id=identifier, mandatory=True, applies_to_refs=[],
+            company_ids=[], item_ids=[item] if shared else [], requirement=dict(detail=detail, refs=[],
+            reason_code='MISSING_EVIDENCE' if shared else 'SOURCE_BOUNDARY'))
+    if reviewed and not claims:
+        errors.append('NO_ADOPTED_FINDING_FOR_PARTIAL_REPORT')
     if reviewed:
         from finresearch.workflow.writing.context_author_explanations import build_explanations
-        extra_qualifiers, explanations = build_explanations(units, claims, records, relations, bindings)
+        extra_qualifiers, explanations = build_explanations(units, claims, records, relations, bindings, contexts)
         qualifiers.update(extra_qualifiers)
     # Retain each original boundary identity and its actual applicability.
     active_q, boundary_groups = {}, {}
@@ -361,7 +381,7 @@ def build_handoff(spec, current, relations, commits, contexts, protocol, protoco
     for identifier, q in sorted(qualifiers.items()):
         applicable = []
         for h, c in claims.items():
-            if qualifier_applies(q, c, claim_closures[h], writing_policy):
+            if qualifier_applies(q, c, claim_closures[h], True if reviewed else writing_policy):
                 applicable.append(h); c['qualifier_ids'].append(identifier)
         applicable_units = [u for u in units if (not q['company_ids'] or u.company_id in q['company_ids'])
             and (not q['item_ids'] or u.item_id in q['item_ids'])]
@@ -389,7 +409,7 @@ def build_handoff(spec, current, relations, commits, contexts, protocol, protoco
             if set(b['qualifier_ids']) & set(c['qualifier_ids'])]
     units = [u.model_copy(update={'qualifier_ids': tuple(q for q, value in active_q.items()
         if (not value['company_ids'] or u.company_id in value['company_ids']) and (
-            writing_policy is None or not value['item_ids'] or u.item_id in value['item_ids']) and (
+            (not reviewed and writing_policy is None) or not value['item_ids'] or u.item_id in value['item_ids']) and (
             u.item_id in value['item_ids'] or any(ref_key(r) in _closure(u.finding_refs, records, relations)
                 for r in value['applies_to_refs']) or not value['item_ids'] and not value['applies_to_refs']))}) for u in units]
     fulfillment = {company: assess_fulfillment(binding, units, claims, records, relations,
@@ -652,9 +672,20 @@ def project(handoff, archive, limits, *, message_format=None, share_writer_text=
     # validate it. Slices are claim evidence, never a legacy COMPLETE QUOTE.
     prompt = prompt.replace('目录authoring_examples展示实际可用的语法，不是文章模板。',
         '目录中的实际命题、数字槽和边界身份约束标记，不得猜测其他句柄。')
+    prompt += ('\n正文给普通读者看。首段直接回答原问题中能确认的部分，把同一观点合并成自然段，'
+               '引用紧跟相关句子。可比数字解释变化，不把大类收入分摊给单品，不按舍入同比倒推上年原值。'
+               '在相应段落用一句话说明缺哪一年、哪一项和影响，不把取材指令当标题，不重复罗列核验过程。'
+               '单个金额直接写公司、年度、报表项目和带引用的金额。不要描述内部的观察卡、锚点、目录、'
+               '登记动作、槽位或问项。遵守全部引用和边界标记，保留必须披露的局限，不额外渲染技术过程。')
+    if payload['stop_detail'].get('sample_coverage'):
+        prompt += ('\n各问题的公司覆盖范围见 stop_detail.sample_coverage。只写有证据支持的公司，'
+                   '未取得资料不代表表现差，不能对缺资料的公司做高低比较或排名。样本数量由程序标注。')
     if leaf_coverage:
         prompt += ('\nplanning_leaf_answers按公司和原叶交付已采用的定性结论、核验数值与来源。'
                    'planning_leaf_coverage标出仍未采用必需证据的叶；正文数字和引用遵守原写作目录。')
+    if any(q.get('policy') == 'adopted-product-note-1' for q in handoff.preflight.get('adopted_note_quotes', ())):
+        prompt += ('\n已核对的分产品变动说明可以用目录内完整quote呈现披露同比。保留约数和公司归因，'
+                   '先用自己的话概括差异，必要时只引一次。禁止根据同比推算上年原表金额。')
     if any(c.get('number_policy') == NUMBER_POLICY for c in handoff.catalog['statements'].values()):
         prompt += ('\n候选数字目录区分已验证OBSERVATION金额与REGISTERED_CALCULATION结果；'
             '各槽保留实际数值、元/比例格式、公司与period及程序来源归因。'
@@ -745,7 +776,7 @@ def rebuild_published_handoff(assembler, *, message_format=None, share_writer_te
     return _assemble_verified(assembler, spec, message_format=message_format, share_writer_text=share_writer_text)
 
 
-def verified_analysis_materials(session, sources, spec):
+def verified_analysis_materials(session, sources, spec, *, stop=None):
     """Read original accepted C4/CAS inputs, without requiring a stopped run.
 
     Caller owns the session lock and its lifecycle check. Both pre-stop
@@ -754,8 +785,24 @@ def verified_analysis_materials(session, sources, spec):
     from finresearch.workflow.candidates.context_repair_ingress import semantic_context
     revision = session.store.revision
     commits, contexts = {}, {}
+    unavailable = (stop or {}).get('stop_detail', {}).get('unavailable_items', ())
+    absent = {entry['company_id'] for entry in unavailable}
+    if absent:
+        from finresearch.workflow.orchestration.unified_research import unavailable_items
+        from finresearch.workflow.orchestration.incremental_updates import company_fingerprint
+        first = session.store.first_pass_result('first-pass-' + spec.digest[:32])
+        original = first['company_results'] if first else []
+        if (stop['status'] != 'LIMITED_READY_FOR_WRITER'
+                or unavailable_items(spec, original) != unavailable
+                or unavailable_items(spec, stop['company_results']) != unavailable):
+            raise UnsafeResume('缺资料的问项与原任务首轮取材记录不一致')
+        for row in original:
+            company = row['company_id']
+            if company in absent and (session.store.latest_quality_commit(company) or
+                    row['measurement']['absent_material_sha256'] != company_fingerprint(session.store, company)):
+                raise UnsafeResume('公司已有新资料或分析，不能沿用原缺项')
     for company in spec.scope.companies:
-        if not any(company in i.company_ids for i in spec.answer_items):
+        if company in absent or not any(company in i.company_ids for i in spec.answer_items):
             continue
         commit = session.store.latest_quality_commit(company)
         if not commit or commit['accepted_analysis'].get('contract_revision') != 'context_analysis_1':
@@ -763,7 +810,8 @@ def verified_analysis_materials(session, sources, spec):
         accepted = AcceptedContextAnalysisEnvelope.model_validate(commit['accepted_analysis'])
         limited_roots = {}
         with session.store.transaction() as conn:
-            packet = verify_context_commit(session.store, conn, accepted, limited_roots=limited_roots)
+            _, context = verify_context_commit(session.store, conn, accepted,
+                limited_roots=limited_roots, return_context=True)
         assigned = {m.local_id: {'record_id': 'rec-' + stable_sha256({'task': session.store.task()['manifest']['task_id'],
             'operation': accepted.response.proposal.operation_id, 'local': m.local_id})[:32], 'version': 1,
             'kind': m.payload.kind} for m in accepted.response.proposal.mutations if m.operation == 'CREATE'}
@@ -773,10 +821,10 @@ def verified_analysis_materials(session, sources, spec):
         commits[company] = commit
         # The actual transport identity/receipt was verified above. Finance
         # consumes its complete semantic C3, including activation and coverage.
-        contexts[company] = semantic_context(load_context(session.directory, accepted.identity, packet))
+        contexts[company] = semantic_context(context)
         if limited_roots:
             contexts[company] = dict(contexts[company], verified_limited_item_roots=limited_roots)
-    current = session.store.current_view()
+    current, relations = session.store.current_view(), session.store.relations()
     from finresearch.workflow.orchestration.material_executor import content_fingerprint
     from finresearch.workflow.projection.quality_projection import project_qualifiers
     for company, commit in commits.items():
@@ -784,7 +832,7 @@ def verified_analysis_materials(session, sources, spec):
         if commit['evaluated_material_sha256'] != content_fingerprint(packet.records):
             raise UnsafeResume('C5已评价材料指纹不等于原接受资料')
         expected_qualifiers = project_qualifiers(commit['evaluations'],
-            {r.ref.record_id: r for r in current}, session.store.relations(),
+            {r.ref.record_id: r for r in current}, relations,
             writing_policy=commit['accepted_analysis']['context_acceptance'].get('writing_policy'),
             finding_boundaries=remap(commit['accepted_analysis']['context_acceptance']['finding_boundaries'],
                                      commit['result']['assigned_refs']))
@@ -792,7 +840,7 @@ def verified_analysis_materials(session, sources, spec):
             raise UnsafeResume('C5限定不等于原接受成果的实际适用范围')
     if session.store.revision != revision:
         raise CommitConflict('C4材料复验期间research revision变化')
-    return current, session.store.relations(), commits, contexts
+    return current, relations, commits, contexts
 
 
 def _assemble_verified(assembler, spec, *, message_format=None, share_writer_text=True):
@@ -806,7 +854,7 @@ def _assemble_verified(assembler, spec, *, message_format=None, share_writer_tex
     revision = session.store.revision
     if state['expected_revision'] != revision or state['result']['research_revision'] != revision:
         raise CommitConflict('C5停止revision过期')
-    current, relations, commits, contexts = verified_analysis_materials(session, sources, spec)
+    current, relations, commits, contexts = verified_analysis_materials(session, sources, spec, stop=state['result'])
     from finresearch.workflow.orchestration.context_profiles import REVIEWED_CONTEXT_PROFILE
     if getattr(sources.inputs, 'context_profile', None) == REVIEWED_CONTEXT_PROFILE:
         from finresearch.workflow.analysis.context_readiness import assess_readiness

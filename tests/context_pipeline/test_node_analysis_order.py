@@ -1,12 +1,17 @@
-"""C3a scheduler seam. Four-leaf topology and evidence IDs from the C3 observed run."""
+"""Node scheduling and company handoff on the four-leaf C3 example."""
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
+from finresearch.contracts.context_wire import WIRE
 from finresearch.contracts.metrics import stable_sha256
 from finresearch.contracts.research_v2 import PacketIdentity
 from finresearch.storage.session_store import UnsafeResume
+from finresearch.workflow.analysis.context_analysis import node_adoption_artifact
+from finresearch.workflow.orchestration.context_profiles import (
+    CANDIDATE_TREE_ANALYSIS, REVIEWED_CONTEXT_PROFILE, analysis_ingress_manifest)
 from finresearch.workflow.orchestration.node_analysis import next_analysis_node
 
 
@@ -225,3 +230,215 @@ def test_split_cannot_borrow_from_sibling_or_promote_limited_child(invalid):
                      foreign=invalid=="wrong_ref" and key==BRANCH)
     with pytest.raises(UnsafeResume):
         select(store,ws,base)
+
+
+def adopt_company_root(*, reviewed=(), calculation=None, selected=("D01", "D02")):
+    """One item with two direct children and a registered revenue growth calculation."""
+    ws, base = setup_case()
+    identity = PacketIdentity(**dict(base, work_item_id="first-analysis-002371-SZ"))
+    inputs = [ref("D01"), ref("D02")]
+    growth = ref("C01")
+    children = [
+        dict(node_id=BRANCH, status="LIMITED", conclusion="已核实收入方向。", limitations=[LIMIT],
+             evidence_refs=inputs),
+        dict(node_id=GAP, status="ANSWERED", conclusion="已核实收入增速。", limitations=[],
+             evidence_refs=[growth]),
+    ]
+    node = dict(node_id=ROOT, children=children)
+    ws["node_scope"] = dict(item_id="match", input=node, company_decision=True, adopted_ranges=True,
+                            child_adoptions=[stable_sha256(child) for child in children])
+    records = [dict(ref=r, lifecycle="CURRENT", payload=dict(kind="OBSERVATION",
+                    observation=dict(company_id=COMPANY))) for r in inputs]
+    records.append(dict(ref=growth, lifecycle="CURRENT", payload=dict(kind="CALCULATION",
+        slot="revenue_growth", dependencies=inputs, calculation=dict(company_id=COMPANY, status="VALID", value="0.1"))))
+    item = dict(item_id="match", company_ids=[COMPANY], parent_requirement_id="parent")
+    packet = dict(company_id=COMPANY, work_item_id=identity.work_item_id, planning_leaf_workset=ws,
+                  spec=dict(answer_items=[item], scope=dict(fiscal_years=[2023, 2024])), records=records)
+    projection = dict(payload=dict(node=node), requested_schema={"x-node-company-decision": WIRE},
+                      manifest=dict(record_refs=[*inputs, growth], anchor_quote_ids=[], source_slice_ids=[]))
+    context = dict(artifact_id="fixture", canonical_packet=packet, projection=projection, requirements_binding={},
+        analysis_ingress=analysis_ingress_manifest(REVIEWED_CONTEXT_PROFILE, CANDIDATE_TREE_ANALYSIS),
+        registry=dict(requirements=[dict(company_id=COMPANY, item_id="match", required_calculation_slots=["revenue_growth"])]))
+    evaluation = dict(company_id=COMPANY, item_id="match", status="LIMITED", explanation="仅核实收入变化。",
+                      finding_refs=[], finding_reviews=[], gap_refs=[], limitation_requirements=[])
+    proposal = dict(reviewed_refs=list(reviewed), mutations=[], relations=[], needs=[])
+    if calculation:
+        finding = dict(record_id="growth", kind="PHENOMENON", version=1)
+        payload = dict(kind="PHENOMENON", company_id=COMPANY, fiscal_year=2024, phenomenon_type="NUMERIC",
+                       relevance="比较收入变化。", limitations=[LIMIT], anchor=dict(calculation_ref=calculation))
+        proposal["mutations"].append(dict(operation="CREATE", local_id="growth", payload=payload, reason="引用增速。"))
+        evaluation["finding_refs"].append(finding)
+        evaluation["finding_reviews"].append(dict(finding_ref=finding, contribution="DESCRIBE",
+            observation="收入上升。", effect="说明收入方向。", boundary=LIMIT))
+    company = dict(wire_contract=WIRE, contract_revision="unified_quality_1", proposal=proposal,
+                   answer_item_evaluations=[evaluation], need_evaluations=[], evidence_uses=[], finding_boundaries=[])
+    answer = dict(node_id=ROOT, status="LIMITED", conclusion=evaluation["explanation"], limitation=LIMIT,
+                  evidence_refs=[ref(key) for key in selected], company_decision=company)
+    receipt = dict(mode="OFFLINE_FIXTURE", identity=identity.model_dump(mode="json"),
+                   response=dict(raw_text=json.dumps(answer, ensure_ascii=False)))
+    return node_adoption_artifact(identity, context, receipt)["node_adoption"]
+
+
+def test_company_review_is_not_a_claim():
+    proof = adopt_company_root(reviewed=[ref("C01")])
+    assert proof["summary"]["evidence_refs"] == [ref("D01"), ref("D02")]
+
+
+def test_company_uses_child_calculation_without_repeating_it_in_root_answer():
+    proof = adopt_company_root(calculation=ref("C01"))
+    assert proof["answer"]["evidence_refs"] == [ref("D01"), ref("D02")]
+    assert proof["summary"]["evidence_refs"] == [ref("D01"), ref("D02"), ref("C01")]
+    assert proof["summary"]["program_calculation_refs"] == [ref("C01")]
+    assert proof["summary"]["status"] == "LIMITED" and LIMIT in proof["summary"]["limitations"]
+
+
+def test_review_cannot_supply_a_missing_calculation_input():
+    with pytest.raises(ValueError, match="outside the adopted root"):
+        adopt_company_root(selected=("D02",), reviewed=[ref("D01"), ref("C01")], calculation=ref("C01"))
+
+
+def test_review_must_still_match_the_delivered_version():
+    with pytest.raises(ValueError, match="WRONG_VERSION_OR_KIND"):
+        adopt_company_root(reviewed=[dict(ref("C01"), version=2)])
+
+
+def test_overstated_parent_keeps_child_limits_and_never_reuses_its_prose():
+    ws, base = setup_case()
+    identity = PacketIdentity(**base)
+    source = ref("D01")
+    child = dict(node_id=INCOME, status="LIMITED", limitations=[LIMIT], evidence_refs=[source])
+    node = dict(node_id=BRANCH, children=[child])
+    ws["node_scope"] = dict(item_id="match", input=node, adopted_ranges=True)
+    record = dict(ref=source, lifecycle="CURRENT", payload=dict(kind="OBSERVATION", observation=dict(company_id=COMPANY)))
+    packet = dict(company_id=COMPANY, work_item_id=base["work_item_id"], planning_leaf_workset=ws,
+                  spec=dict(scope=dict(fiscal_years=[2023, 2024])), records=[record])
+    projection = dict(payload=dict(node=node), requested_schema={}, manifest=dict(record_refs=[source]))
+    context = dict(artifact_id="fixture", canonical_packet=packet, projection=projection, requirements_binding={},
+        analysis_ingress=analysis_ingress_manifest(REVIEWED_CONTEXT_PROFILE, CANDIDATE_TREE_ANALYSIS))
+
+    def submit(selected):
+        answer = dict(node_id=BRANCH, status="ANSWERED", conclusion="已确认客户全部回款。",
+                      evidence_refs=[selected], limitation="")
+        receipt = dict(identity=identity.model_dump(mode="json"), mode="OFFLINE_FIXTURE",
+                       response=dict(raw_text=json.dumps(answer)))
+        return node_adoption_artifact(identity, context, receipt)["node_adoption"]["summary"]
+
+    limited = submit(source)
+    assert limited["status"] == "LIMITED" and LIMIT in limited["limitations"]
+    assert limited["evidence_refs"] == [source] and "全部回款" not in limited["conclusion"]
+    with pytest.raises(ValueError, match="outside"):
+        submit(ref("D04"))
+
+
+def open_filing_request():
+    ws, base = setup_case()
+    ref = dict(record_id="filing", version=1, kind="EVIDENCE")
+    page = dict(document_id="annual", document_sha256="a"*64, snapshot_id="snapshot", pdf_page=7)
+    loc = dict(**page, text="公司原文", line_start=1, line_end=1, document_published_on="2025-04-01")
+    origin = dict(**page, source_ref=ref, locator_index=0, start=0, end=4)
+    record = dict(ref=ref, lifecycle="CURRENT", payload=dict(kind="EVIDENCE", company_id=COMPANY,
+                  fiscal_year=2024, dependencies=[], locators=[loc]))
+    row = dict(evidence_id="excerpt", kind="TEXT_EVIDENCE", state="DELIVERED", refs=[ref],
+               company_id=COMPANY, mandatory=True, required_ranges=[dict(**page, start=[1, 0], end=[1, 4])])
+    node = dict(node_id=CASH, question="公司如何解释？", evidence=[row])
+    ws["node_scope"] = dict(item_id="match", input=node, adopted_ranges=True)
+    spec = dict(answer_items=[dict(item_id="match", parent_requirement_id="parent")],
+                scope=dict(companies=[COMPANY], fiscal_years=[2023, 2024], as_of="2025-04-30"))
+    packet = dict(company_id=COMPANY, work_item_id=base["work_item_id"], planning_leaf_workset=ws,
+                  spec=spec, records=[record])
+    projection = dict(payload=dict(node=node), requested_schema={}, manifest=dict(record_refs=[ref], source_ranges=[origin]))
+    context = dict(artifact_id="fixture", canonical_packet=packet, projection=projection, requirements_binding={},
+        analysis_ingress=analysis_ingress_manifest(REVIEWED_CONTEXT_PROFILE, CANDIDATE_TREE_ANALYSIS))
+    need = dict(local_id="check-flow", company_id=COMPANY, kind="TEXT_EVIDENCE", mandatory=True,
+                purpose="核对收款项目", completion_condition="核对变动方向", priority_reason="缺少对应原文",
+                query="合并现金流量表", origin="ANALYSIS_GAP", target_refs=[ref])
+    answer = dict(leaf_id=CASH, status="OPEN", evidence_ids=["excerpt"], conclusion="主要原因是销售回款增加。",
+                  limitation="收款方向待查。", material_need=need,
+                  refinement=dict(read_question="收款方向如何？", basis_question="公司提到了哪个项目？"))
+    def adopt():
+        identity = PacketIdentity(**base)
+        receipt = dict(identity=identity.model_dump(mode="json"), mode="OFFLINE_FIXTURE",
+                       response=dict(raw_text=json.dumps(answer)))
+        return node_adoption_artifact(identity, context, receipt)["node_adoption"]
+    return ws["node_scope"], answer, adopt, ref
+
+
+def test_last_leaf_omitting_required_context_keeps_only_cited_sources():
+    focus, answer, adopt, source = open_filing_request()
+    focus.update(program_company_roots=True, company_decision=True, other_item_roots=[])
+    evidence = focus['input']['evidence']
+    evidence.append(dict(evidence[0], evidence_id='comparison'))
+    answer.clear()
+    answer.update(leaf_id=CASH, status='ANSWERED', conclusion='所有竞争对手均已确认。',
+                  limitation='', evidence_ids=['excerpt'])
+    result = adopt()
+    assert result['answer']['status'] == result['summary']['status'] == 'LIMITED'
+    assert result['summary']['evidence_refs'] == [source]
+    assert [r['source_ref'] for r in result['summary']['source_ranges']] == [source]
+    assert result['answer']['evidence_ids'] == ['excerpt']
+    assert [row['evidence_id'] for row in result['evidence'] if row['refs']] == ['excerpt']
+    assert '所有竞争对手' not in str(result)
+    assert '未引用' in ''.join(result['summary']['limitations'])
+
+
+def test_final_leaf_preserves_verified_sources_when_the_writer_has_the_last_call():
+    focus, answer, adopt, ref = open_filing_request()
+    focus.update(program_company_roots=True, company_decision=True, other_item_roots=[],
+                 followup_calls=0)
+    del answer["material_need"]["mandatory"]
+    closed = adopt()
+    assert closed["limitation_reason"] == "NODE_FOLLOWUP_BUDGET"
+    assert closed["summary"]["status"] == "LIMITED"
+    assert closed["summary"]["evidence_refs"] == [ref]
+    assert not closed["answer"].get("material_need")
+
+
+def test_last_filing_leaf_treats_omitted_requirement_like_an_ordinary_open_request():
+    focus, answer, adopt, ref = open_filing_request()
+    need = answer["material_need"]
+    del need["mandatory"]
+    ordinary = adopt()["answer"]
+    focus.update(program_company_roots=True, company_decision=True, other_item_roots=[])
+    accepted = adopt()["answer"]
+    assert ordinary["material_need"] == accepted["material_need"]
+    assert accepted["status"] == "OPEN"
+    assert accepted["material_need"]["mandatory"] is True
+    assert accepted["material_need"]["target_refs"] == [ref]
+    need["mandatory"] = False
+    assert adopt()["limitation_reason"] == "NO_AUTHORIZED_NODE_FOLLOWUP"
+    need["mandatory"] = True
+    need["fiscal_year"] = 2023
+    with pytest.raises(ValueError, match="year conflicts"):
+        adopt()
+    del need["fiscal_year"]
+    need["target_refs"] = [dict(ref, version=2)]
+    with pytest.raises(ValueError, match="outside the delivered versions"):
+        adopt()
+
+
+def test_open_search_survives_rejected_causal_claim_only_for_an_adopted_anchor():
+    focus, answer, adopt, ref = open_filing_request()
+    need = answer["material_need"]
+    adopted = adopt()
+    assert adopted["summary"]["status"] == "OPEN"
+    assert "主要原因" not in adopted["summary"]["conclusion"]
+    assert adopted["answer"]["material_need"]["fiscal_year"] == 2024
+    assert adopted["answer"]["refinement"] == answer["refinement"]
+    # OPEN on an adopted annual filing can omit the redundant mandatory flag.
+    # A constrained run preserves its last call for writing.
+    need.pop("mandatory")
+    focus["followup_calls"] = 3
+    assert adopt()["answer"]["refinement"] == answer["refinement"]
+    focus["followup_calls"] = 1
+    one_read = adopt()["answer"]
+    assert one_read["material_need"]["mandatory"] and not one_read["refinement"]
+    focus["followup_calls"] = 0
+    closed = adopt()
+    assert closed["limitation_reason"] == "NODE_FOLLOWUP_BUDGET"
+    assert closed["summary"]["evidence_refs"] == [ref]
+    focus["followup_calls"] = 3
+    need["mandatory"] = False
+    assert adopt()["summary"]["status"] == "LIMITED"
+    need["mandatory"] = True
+    need["target_refs"] = [dict(ref, version=2)]
+    assert adopt()["summary"]["status"] == "LIMITED"

@@ -104,12 +104,22 @@ def node_analysis_input(node, workset, children):
     content = dict(node_id=node.id, question=node.question)
     if reason := workset.get('node_limit_reasons', {}).get(node.id):
         from finresearch.workflow.analysis.context_analysis import node_limit_description
-        content['unanswered'] = {'reason': reason, 'detail': node_limit_description(reason)}
+        if any(e['state'] == 'DELIVERED' for e in workset['leaf_evidence'].get(node.id, ())):
+            content['partial_limit'] = '本问只回答已交付的部分。未核实的来源、金额和比较须保留为缺项。'
+        else:
+            content['unanswered'] = {'reason': reason, 'detail': node_limit_description(reason)}
     if isinstance(node, LeafNode):
         read = workset.get('node_read', {})
         if read.get('no_new_evidence') and read['node_id'] == node.id:
             from finresearch.workflow.analysis.context_analysis import node_limit_description
-            content['followup_limit'] = node_limit_description('LOCAL_FOLLOWUP_NO_EVIDENCE')
+            content['followup_limit'] = {
+                'AMBIGUOUS': '补查找到多个可能的出处，无法确定对应哪一项。只保留原有证据。',
+                'TRANSIENT_FAILURE': '本次补查暂时失败，不能据此判定资料不存在。只保留原有证据。',
+                'NO_REVIEWED_RANGE': '补查结果没有覆盖需要核对的原文范围。',
+                'UNAVAILABLE': '当前来源不可用，未能补齐证据。',
+            }.get(read.get('outcome'), node_limit_description('LOCAL_FOLLOWUP_NO_EVIDENCE'))
+            if read.get('missing'):
+                content['followup_limit'] = '原表和相关说明均未提供新的可用证据。仍待核对的内容为' + read['missing']
         return dict(content, check=node.check, evidence=deepcopy(workset["leaf_evidence"][node.id]))
     return dict(content, combine=node.combine.model_dump(mode="json"), children=children)
 
@@ -538,18 +548,34 @@ class AnalysisPacketAssembler:
         preview = preview_for(packet)
         profile = getattr(self.sources.inputs, 'context_profile', DEFAULT_CONTEXT_PROFILE)
         validate_analysis_ingress(profile, analysis_ingress)
+        # Single-leaf questions use a different wire, but have the same material limits.
+        workset = preview['payload'].get('planning_leaf_workset')
+        if ((analysis_ingress or {}).get('company_roots') and not node_update and workset
+                and workset.get('node_limit_reasons')
+                and not any(row.get('refs') for group in workset['leaf_evidence'].values() for row in group)):
+            limits = workset['node_limit_reasons']
+            measurement = {'material_limits': limits}
+            # Only a fully accounted-for absence can finish this company without
+            # analysis. Context overflow, filtered records and stale cards cannot.
+            own = [(leaf, row) for leaf, rows in workset['leaf_evidence'].items() for row in rows
+                   if row['company_id'] == company and row['mandatory']]
+            if own and all(leaf in limits and row['state'] in {'MISSING', 'UNMAPPED', 'AWAITING_C2'}
+                           for leaf, row in own):
+                from finresearch.workflow.orchestration.incremental_updates import company_fingerprint
+                measurement['absent_material_sha256'] = company_fingerprint(self.session.store, company)
+            return PreparedContextAnalysis('CONTEXT_INSUFFICIENT', packet, (), None,
+                measurement, '', '没有可供本公司分析的已核证据')
         effective = packet_ingress(analysis_ingress, packet.planning_leaf_workset)
         wire = effective['wire'] if effective is not None else wire_for_profile(profile)
         from finresearch.contracts.leaf_analysis import NODE_POSTORDER
         if wire == NODE_POSTORDER:
             from finresearch.workflow.orchestration.node_analysis import company_node_work_id, next_workset_node
-            workset = preview['payload'].get('planning_leaf_workset')
             if not workset or not workset['trees']:
                 raise ValueError('Node analysis requires a reviewed question tree')
             base = dict(role='ANALYSIS', company_id=company, input_revision=packet.input_revision,
                         spec_sha256=packet.spec.digest, packet_sha256=preview['identity']['canonical_packet_sha256'])
-            company_roots = bool(analysis_ingress.get('company_roots')) and len(workset['trees']) > 1
-            gaps, completed = [], []
+            company_roots = bool(analysis_ingress.get('company_roots'))
+            completed = []
             def select(item):
                 return next_workset_node(self.session.store, base, workset, item,
                     local_gaps=analysis_ingress['schema'] in LOCAL_READ_SCHEMAS, continuation=node_update,
@@ -559,15 +585,11 @@ class AnalysisPacketAssembler:
                 step = select(item_id)
                 if company_roots and step['state'] == 'COMPLETE':
                     completed.append(step['root_proof'])
-                gaps.extend(step.get('gap_owners', ()))
                 if step['state'] == 'AWAITING_ACCEPTANCE':
                     return self.load(step['work_item_id'])
                 if step['state'] == 'READY':
                     break
             else:
-                if gaps:
-                    from finresearch.workflow.orchestration.node_analysis import NodeGapPending
-                    raise NodeGapPending(gaps[0])
                 raise ValueError('No executable analysis node at this frozen revision')
             work_item_id = step['work_item_id']
             focus = dict(item_id=item_id, base_packet_sha256=base['packet_sha256'], input=step['input'])
@@ -580,7 +602,7 @@ class AnalysisPacketAssembler:
                 focus['adopted_ranges'] = True
                 if prior is None or prior_scope.get('bind_child_limits'):
                     focus['bind_child_limits'] = True
-                if (len(workset['trees']) == 1 and tree['root_id'] == step['node_id']
+                if (not company_roots and len(workset['trees']) == 1 and tree['root_id'] == step['node_id']
                         and 'children' in step['input']):
                     focus['company_decision'] = True
                     if focus.get('bind_child_limits') and packet.work_item_id == 'first-analysis-' + company.replace('.', '-'):
@@ -599,11 +621,31 @@ class AnalysisPacketAssembler:
                                  child_adoptions=step.get('child_adoptions', []))
                     if node_update:
                         focus['carried_basis'] = {k: node_update[k] for k in ('input_revision', 'base_packet_sha256')}
+                        # The new delivery contains only the requested supplement. Keep the
+                        # original field checks server-side, never in the model's node input.
+                        checks = [r.model_dump(mode='json') for r in original.material_results
+                                  if r.status == 'FOUND' and r.source_verification
+                                  and r.source_verification.get('kind') in ('MAPPED_METRIC', 'STATEMENT_FIELD')]
+                        if checks:
+                            focus['carried_metric_checks'] = checks
                     work_item_id = company_node_work_id(company, workset.get('node_read'))
                     from finresearch.workflow.analysis.context_company_roots import PROGRAM_ROOTS, can_program_company
                     if can_program_company(packet, focus, registry):
                         focus['company_rollup'] = PROGRAM_ROOTS
+            if company_roots and step['input'].get('children') and not node_update:
+                from finresearch.workflow.orchestration.node_analysis import collect_facts
+                if collect_facts(focus):
+                    focus['collection'] = 'COLLECT_FACTS'
             from finresearch.workflow.projection.context_table_leaf import TABLE_VIEW, candidate_table_input
+            if (company_roots and not node_update
+                    and 'evidence' in focus['input'] and self.session.research_control is not None):
+                # The last leaf can still request a local read before company rollup.
+                # Freeze its allowance just like any other leaf for deterministic replay.
+                from finresearch.workflow.orchestration.node_analysis import material_limit
+                nodes = sum(1 for t in workset['trees'] for n in t['nodes']
+                            if not material_limit(workset, t['answer_item_id'], n['id']))
+                maximum = self.session.research_control.limits.maximum_total_model_calls
+                focus['followup_calls'] = max(0, maximum - nodes - 2)  # planning and writing
             if (not focus.get('company_decision') and not node_update and not packet.research_needs
                     and candidate_table_input(focus['input'])):
                 focus['table_view'] = TABLE_VIEW

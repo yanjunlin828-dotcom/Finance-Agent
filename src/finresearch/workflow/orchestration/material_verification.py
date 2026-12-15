@@ -20,14 +20,22 @@ from finresearch.storage.research_store_v2 import references, ResearchStoreV2
 from finresearch.contracts.research_v2 import TaskSpecV2
 
 
+class SourceIdentityError(ValueError):
+    """The read conflicts with a frozen source binding."""
+
+
+class TableContextError(ValueError):
+    """The table does not establish a unique reviewed amount."""
+
+
 def excerpt(sources, spec, document_id, page_number, start=1, end=None):
     """Read exact full lines, preserving table headers, qualifiers and negatives."""
     record = sources.corpus.documents.get(document_id)
     page = sources.by_page.get((document_id, page_number))
     if record is None or page is None or record.ts_code not in spec.scope.companies or record.published_on is None:
-        raise ValueError("原文文档/页/公司未登记")
+        raise SourceIdentityError("原文文档/页/公司未登记")
     if record.published_on > spec.scope.as_of.date() or int(record.reporting_period) not in spec.scope.fiscal_years:
-        raise ValueError("原文披露日期/财年超出任务")
+        raise SourceIdentityError("原文披露日期/财年超出任务")
     lines = page.normalized_text.splitlines()
     end = len(lines) if end is None else end
     if not 1 <= start <= end <= len(lines):
@@ -84,26 +92,29 @@ def read_mapped_metric(sources, spec, location):
     catalog = sources.material_catalog(spec.scope)
     registered = next((entry for entry in catalog.metric_locations if entry.locator_id == location.locator_id), None)
     if registered != location:
-        raise ValueError("指标定位与锁定的公司、文档、表和年度列不一致")
+        raise SourceIdentityError("指标定位与锁定的公司、文档、表和年度列不一致")
     document = next(entry for entry in catalog.documents if entry.document_id == location.document_id)
     source = sources.corpus.documents[location.document_id]
     if (source.sha256 != document.document_sha256 or source.published_on != document.published_on.date()
             or int(source.reporting_period) != location.reporting_year):
-        raise ValueError("实际读取文档与登记的来源身份不一致")
+        raise SourceIdentityError("实际读取文档与登记的来源身份不一致")
     evidence, values, status = metric_records(
         sources, spec, location.company_id, location.metric_id, document_id=location.document_id)
     if status != "FOUND":
-        raise ValueError("锁定的指标位置没有可核验读数")
+        raise TableContextError("锁定的指标位置没有可核验读数")
     values = [value for value in values if value["payload"]["observation"]["fiscal_year"] == location.fiscal_year]
     if len(values) != 1:
-        raise ValueError("指标定位必须返回唯一的指定年度列")
+        raise TableContextError("指标定位必须返回唯一的指定年度列")
     observation = values[0]["payload"]["observation"]
     if (observation["document_id"], observation["document_sha256"], observation["statement_scope"],
         observation["raw_unit"], observation["standard_unit"]) != (
             document.document_id, document.document_sha256, location.statement_scope, location.raw_unit or location.unit, location.unit):
-        raise ValueError("实际观察的文档、报表口径或单位与登记定位不一致")
+        raise SourceIdentityError("实际观察的文档、报表口径或单位与登记定位不一致")
     page = sources.by_page[location.document_id, location.pdf_page]
-    row_start, = (i for i, line in enumerate(page.normalized_text.splitlines(), 1) if line.startswith(location.row_prefix))
+    starts = [i for i, line in enumerate(page.normalized_text.splitlines(), 1) if line.startswith(location.row_prefix)]
+    if len(starts) != 1:
+        raise TableContextError("报表行标题缺失或重复")
+    row_start, = starts
     row = excerpt(sources, spec, document.document_id, location.pdf_page,
                   row_start, row_start + location.row_line_count - 1)
     proof = {"location": location.model_dump(mode="json"), "row": row["payload"]["locators"][0],
@@ -131,7 +142,7 @@ def read_reviewed_excerpt(sources, spec, location):
     if (payload["company_id"], payload["fiscal_year"], actual["document_sha256"], actual["snapshot_id"], digest
             ) != (location.company_id, location.reporting_year, location.document_sha256,
                   location.corpus_snapshot_id, location.text_sha256):
-        raise ValueError("原文实际公司、报告年度、文档、文本或快照与审阅位置不一致")
+        raise SourceIdentityError("原文实际公司、报告年度、文档、文本或快照与审阅位置不一致")
     return item
 
 

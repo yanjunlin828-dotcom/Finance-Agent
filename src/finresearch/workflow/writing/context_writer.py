@@ -25,11 +25,24 @@ PIPELINE_SCOPE = 'CONTEXT_PIPELINE_OFFLINE'
 def checked_artifact(artifact):
     h = AuthorHandoff.model_validate(artifact['handoff'])
     from finresearch.contracts.analysis_v2 import ContextLimits
+    from finresearch.workflow.orchestration.input_check_scope import input_check_scope
     from finresearch.workflow.projection.context_role_view import WRITER_TEXT_SCHEMA_KEY
     frozen = artifact['projection']
-    rebuilt = project(h, artifact['archive'], ContextLimits.model_validate(frozen['limits']),
-        message_format=frozen.get('message_format'),
-        share_writer_text=frozen['schema'].get(WRITER_TEXT_SCHEMA_KEY) is True)
+    limits = ContextLimits.model_validate(frozen['limits'])
+    message_format = frozen.get('message_format')
+    share_text = frozen['schema'].get(WRITER_TEXT_SCHEMA_KEY) is True
+    # Cache just the derived view. Compare the actual frozen payload and its
+    # bindings every time, even when another consumer already rebuilt it.
+    scope = input_check_scope()
+    if scope is not None:
+        key = stable_sha256([h.model_dump(mode='json'), artifact['archive'],
+                             limits.model_dump(mode='json'), message_format, share_text])
+    if scope is not None and scope.writer_projection and scope.writer_projection[0] == key:
+        rebuilt = scope.writer_projection[1]
+    else:
+        rebuilt = project(h, artifact['archive'], limits, message_format=message_format, share_writer_text=share_text)
+        if scope is not None:
+            scope.writer_projection = key, copy.deepcopy(rebuilt)
     if (rebuilt != artifact['projection'] or rebuilt['status'] != 'READY'
             or h.input_revision != artifact['archive']['stop']['research_revision']
             or h.spec_sha256 != stable_sha256(artifact['archive']['spec'])
@@ -214,6 +227,37 @@ def decode(prepared, raw_text):
     return _decode_candidate(prepared, raw_text, choices)
 
 
+def _known_reference(known, kind, key):
+    if kind == 'boundary':
+        return all(handle in known[kind] for handle in key.split(','))
+    if kind == 'number':
+        key = key.rsplit(':', 1)[0]
+    return key in known[kind]
+
+
+def _unsupported_comparison(text, tokens, choices, coverage):
+    """Isolate an explicit peer ranking when the cited question has no peer evidence."""
+    if not coverage:
+        return False
+    items = {choices['statements'][key]['item_id'] for kind, key in tokens if kind == 'claim'}
+    gaps = [s for s in coverage if s['without_evidence'] and (not items or s['item_id'] in items)]
+    if not gaps:
+        return False
+    for phrase in re.split(r'[。！？；，\n]', text):
+        if re.search(r'(?:无法|难以|不能|不足以|不宜|没有依据|未能|不代表|无法断言|尚不清楚|不能据此)[^。]{0,16}'
+                     r'(?:判断|比较|推断|认定|说明|确认|跑赢|超过|领先|高于|低于)', phrase):
+            continue
+        if not any(len(s['with_evidence']) < 2 or any(c in phrase for c in s['without_evidence']) for s in gaps):
+            continue
+        if re.search(r'跑赢|跑输|胜过|落后于|领先于|居首|排名第|明显领先|表现更[好差]|优于同行', phrase):
+            return True
+        target = re.search(r'(?:高于|低于|超过|优于|不及|逊于|强于|弱于|比(?=.{1,15}更[高低好差]))\s*(.+)', phrase)
+        if target and not re.match(r'(?:上年|去年|同期|上期|上季|本期|历史|预期|预算|前期|此前|过去|'
+                                   r'[\d一二三四五六七八九十百千万亿两零负约近+-])', target[1]):
+            return True
+    return False
+
+
 def _decode_candidate(prepared, raw_text, choices):
     from pydantic import TypeAdapter
     from finresearch.contracts.research_v2 import Identifier
@@ -229,6 +273,7 @@ def _decode_candidate(prepared, raw_text, choices):
     paragraphs, ids = data['paragraphs'], set()
     check_id = TypeAdapter(Identifier)
     headings = set(ORGANIZATIONAL_HEADINGS) | {i.question for i in prepared.packet.spec.answer_items}
+    omitted_headings = {}
     for paragraph in paragraphs:
         if not isinstance(paragraph, dict) or not {'paragraph_id', 'text'} <= paragraph.keys():
             raise ValueError('作者自然段结构缺失')
@@ -240,19 +285,34 @@ def _decode_candidate(prepared, raw_text, choices):
         if (identifier in ids or not isinstance(text, str) or len(text.strip()) < 2
                 or '\r' in text or '\n' in text
                 or paragraph.get('boundary_scope', 'PARAGRAPH') not in ('PARAGRAPH', 'DOCUMENT')
-                or heading is not None and (not isinstance(heading, str) or heading not in headings)):
+                or heading is not None and not isinstance(heading, str)):
             raise ValueError('作者自然段身份、文字或范围无效')
+        if heading is not None and heading not in headings:
+            # A free-form heading may itself assert an unsupported fact. Omit
+            # it without changing the receipt or exempting the body from review.
+            omitted_headings[identifier] = stable_sha256(heading)
         ids.add(identifier)
 
     issues = {}
+    known = {'claim': choices['statements'], 'boundary': choices['boundaries'], 'quote': choices['quotes'],
+             'fact': choices.get('facts', {}), 'number': {s['number_slot_id']
+             for c in choices['statements'].values() for s in c['number_slots']}}
     for p in paragraphs:
         marker = TOKEN.fullmatch(p['text'])
+        tokens = TOKEN.findall(p['text'])
         if (marker and marker[1] == 'quote' and marker[2] not in choices['quotes']
                 and p.get('boundary_scope', 'PARAGRAPH') == 'PARAGRAPH'):
             issues[p['paragraph_id']] = 'QUOTE_NOT_IN_FROZEN_CATALOG'
+        elif any(not _known_reference(known, kind, key) for kind, key in tokens):
+            issues[p['paragraph_id']] = 'REFERENCE_NOT_IN_FROZEN_CATALOG'
+        elif _unsupported_comparison(TOKEN.sub(lambda m: '0' if m[1] == 'number' else '', p['text']), tokens, choices,
+                                     prepared.packet.stop_detail.get('sample_coverage')):
+            issues[p['paragraph_id']] = 'INSUFFICIENT_COMPANY_COVERAGE'
 
     def selected():
-        return dict(data, paragraphs=[p for p in paragraphs if p['paragraph_id'] not in issues])
+        return dict(data, paragraphs=[
+            dict(p, optional_heading=None) if p['paragraph_id'] in omitted_headings else p
+            for p in paragraphs if p['paragraph_id'] not in issues])
 
     draft, projection = decode_catalog(prepared.packet, selected(), choices, carry_document_limits=True)
     local_content = {}
@@ -280,6 +340,9 @@ def _decode_candidate(prepared, raw_text, choices):
             'original_payload_sha256': stable_sha256(data),
             'paragraphs': [{'paragraph_id': p['paragraph_id'], 'sha256': stable_sha256(p),
                             'reason': issues[p['paragraph_id']]} for p in paragraphs if p['paragraph_id'] in issues]})
+    if omitted_headings:
+        projection = (*projection, *({'kind': 'WRITER_HEADING_OMITTED', 'paragraph_id': key, 'sha256': digest}
+                                     for key, digest in omitted_headings.items() if key not in issues))
     return draft, projection
 
 
@@ -413,6 +476,17 @@ def _validate(prepared, draft, *, complete, local_content=None):
         for handle, c in h.catalog['statements'].items()}
     seen_numbers, content_items, boundary_uses = [], set(), []
     claim_texts = {}
+    def displayed(handle, slot, obligation):
+        if slot not in obligation.number_slot_ids:
+            return False
+        if handle in obligation.allowed_claim_handles:
+            return True
+        # Two questions may adopt the exact same registered calculation. Require
+        # both conclusions in the text, but print that number only once.
+        source = h.catalog['statements'][handle]
+        return any(other in claim_texts and source['company_id'] == obligation.company_id
+                   and source['claim_ref'] == h.catalog['statements'][other]['claim_ref']
+                   for other in obligation.allowed_claim_handles)
     document_handles = set()
     for paragraph in draft.paragraphs:
         for s in paragraph.segments:
@@ -498,7 +572,7 @@ def _validate(prepared, draft, *, complete, local_content=None):
                 passed = bool(required) and required <= explained
             else:
                 passed = (o.disposition == 'EXPLICIT_NONCOMPARABLE' or any(
-                    handle in o.allowed_claim_handles and slot in o.number_slot_ids for handle, slot in seen_numbers))
+                    displayed(handle, slot, o) for handle, slot in seen_numbers))
             obligation_checks.append({'obligation_id': o.obligation_id, 'satisfied': passed,
                 'disposition': o.disposition})
             if not passed:

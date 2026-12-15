@@ -145,8 +145,8 @@ def model_packet(packet):
     return data
 
 
-def decode(packet, raw_text):
-    return _decode(packet, raw_text, finding_scope=False)
+def decode(packet, raw_text, *, observations=()):
+    return _decode(packet, raw_text, finding_scope=False, observations=observations)
 
 
 def decode_finding_view(packet, raw_text):
@@ -159,7 +159,7 @@ def decode_item_view(packet, raw_text, item_keys):
     return _decode(packet, raw_text, finding_scope=False, item_scope=tuple(tuple(k) for k in item_keys))
 
 
-def _decode(packet, raw_text, *, finding_scope, item_scope=None):
+def _decode(packet, raw_text, *, finding_scope, item_scope=None, observations=()):
     """Return canonical pre-normalization response and reproducible projection.
 
     Current packet contents alone provide templates. Model choices, company,
@@ -251,6 +251,18 @@ def _decode(packet, raw_text, *, finding_scope, item_scope=None):
         claim.update(quote_id=unit.quote_id, quote=unit.raw_quote, issuer=unit.issuer)
         payload.update(statement=issuer_prefix(unit.issuer)+unit.raw_quote,
             dependencies=[ref.model_dump(mode='json') for ref in unit.source_refs])
+    # Added only after validating the complete wire. Neither raw statements nor
+    # observation anchors can be supplied by model selections.
+    for mutation, boundary in observations:
+        target = boundary.finding_ref.model_dump(mode='json')
+        item, = [i for i in data['answer_item_evaluations'] if i['item_id'] == boundary.item_id]
+        if key(target) in mutations or item['company_id'] != boundary.company_id:
+            raise ValueError('Observation finding has incompatible ownership')
+        mutations[key(target)] = mutation['payload']
+        data['proposal']['mutations'].append(mutation)
+        item['finding_refs'].append(target)
+        item['finding_reviews'].append(dict(finding_ref=target, observation=boundary.known_facts[0],
+            contribution='DESCRIBE', effect='保留子问题已核对的报表金额。', boundary=boundary.assertion_ceiling))
     combined = {key_: record.payload.model_dump(mode='json') for key_, record in current.items()}
     for mutation in data['proposal'].get('mutations', []):
         if mutation['operation'] in {'REVISE','WITHDRAW'}:

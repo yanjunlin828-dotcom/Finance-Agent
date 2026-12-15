@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 164" fill="none">
+  <title>浦东天际线</title>
+  <defs>
+    <linearGradient id="edge">
+      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".27" stop-color="#fff"/>
+      <stop offset=".87" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="fade"><rect width="600" height="164" fill="url(#edge)"/></mask>
+    <pattern id="floor" width="4" height="3.3" patternUnits="userSpaceOnUse">
+      <path d="M0 0h4M1 0v3" stroke="#779ed4" stroke-width=".65"/>
+    </pattern>
+    <pattern id="glass" width="2.7" height="5" patternUnits="userSpaceOnUse">
+      <path d="M1 0v5" stroke="#6090cd" stroke-width=".85"/>
+    </pattern>
+    <pattern id="shade" width="3" height="3" patternUnits="userSpaceOnUse">
+      <path d="M-1 1l2-2M0 3l3-3M2 4l2-2" stroke="#80a8dc" stroke-width=".85"/>
+    </pattern>
+    <g id="office" stroke="#699ad4" stroke-width=".75" fill="white">
+      <path d="M0 66V3l13-3 7 4v62z"/><path d="M0 66V3l13-3v66z" fill="url(#floor)"/>
+      <path d="M13 0l7 4v62h-7z" fill="url(#glass)"/><path d="M0 9l13-2 7 3M0 52h20M0 48h20"/>
+    </g>
+    <g id="block">
+      <use href="#office" transform="translate(0 28) scale(.8 .58)"/>
+      <use href="#office" transform="translate(14 6) scale(.95 .9)"/>
+      <use href="#office" transform="translate(30 20) scale(.7 .7)"/>
+      <use href="#office" transform="translate(40 35) scale(1.5 .47)"/>
+      <use href="#office" transform="translate(67 15) scale(.8 .78)"/>
+    </g>
+    <g id="orb" stroke="#5384c4" stroke-width=".95">
+      <circle r="12.5" fill="white"/><circle r="12.5" fill="url(#shade)"/>
+      <ellipse rx="8.4" ry="12.5"/><ellipse rx="3" ry="12.5"/>
+      <path d="M-11-5Q0-2 11-5M-11 5Q0 8 11 5"/>
+      <rect x="-13" y="-.9" width="26" height="2.6" fill="white"/>
+    </g>
+  </defs>
+  <g mask="url(#fade)">
+    <!-- Distant bank and high cloud lines. -->
+    <g stroke="#acc7e7" stroke-width=".7">
+      <path d="M65 93h80m-67-4h29m-5-3h63m-31-4h37m47-24h75m-45-3h31m-7-3h54m-25 9h44M429 59h52m-22-3h52m-10 6h68M493 85h36m-14-3h71"/>
+      <path d="M30 143v-20h14v-7h13v6h4v-21h18v11h12v-8h13v-5h6v5h9v-9h16v19h8V92h8v-4h6v4h7v19h13V76h9v-4h5v4h4v37h12V91h20v-5h9v17h12V95h21V83h10v5h10V72h13v15h13v10h13v-7h9V74h13V62h6v12h6v31h16V89h8v20h8v-8h30V71h16v19h17V73h14v12h10V75h26v-5h7v7h5v22h14V91h6v6h9V84h11v4h6v12h13v14h21v29z" fill="#ecf4ff"/>
+    </g>
+    <g opacity=".54">
+      <use href="#block" transform="translate(4 112) scale(1 .46)"/>
+      <use href="#block" transform="translate(74 86) scale(.92 .85)"/>
+      <use href="#block" transform="translate(153 88) scale(1.04 .82)"/>
+      <use href="#block" transform="translate(248 80) scale(.87 .95)"/>
+      <use href="#block" transform="translate(430 76)"/>
+      <use href="#block" transform="translate(501 94) scale(1 .73)"/>
+    </g>
+    <!-- Oriental Pearl Tower -->
+    <g transform="translate(211)" stroke="#5c89c6" stroke-width="1">
+      <path d="M0 19v30M-1 35h2l.7 22h-3.4zM-3 64l-3 76m12 0L3 64M0 64v77" stroke-width="1.7"/>
+      <path d="M-7 71H7M-5 53H5M-4 74l3-1 1 44h-4zm9 0H2v44h4zM-18 145l12-30h3l-10 30m31 0L6 115H3l10 30" fill="#e8f2ff"/>
+      <circle cy="48" r="3.3" fill="url(#floor)"/>
+      <use href="#orb" transform="translate(0 65) scale(.75)"/>
+      <use href="#orb" y="116"/>
+      <path d="M-5 87H5m-10 4H5m-10 5H5m-10 4H5" stroke-width="2.5"/>
+    </g>
+    <!-- The stepped crown, aperture and twisting facade of the three towers. -->
+    <g stroke="#5789c4" stroke-width=".95" fill="white">
+      <path d="M338 142V89l3-1v-9h2v-7h2v-6h2v-6h2v-4h2v-6h2v6h2v4h2v6h2v6h2v7h2v9h3v54z"/>
+      <path d="M352 37v105m-14-49 14-4 14 4m-25-8 11-3 11 3m-20-7 9-3 9 3m-16-7 7-2 7 2m-12-6 5-2 5 2m-18 35h26m-26 4h26m-26 5h26" fill="none"/>
+      <path d="M342 139V93l10-3v49z" fill="url(#glass)"/>
+      <path d="M352 138V58l9 24 4 10v46z" fill="url(#floor)" opacity=".8"/>
+      <path d="M374 140l6-106h24l6 106z"/>
+      <path d="M374 140l6-106h24l-19 106z" fill="url(#floor)"/>
+      <path d="M385 140l19-106 6 106z" fill="url(#glass)"/>
+      <path d="M383 38h17l-4 13h-13zM380 34l5 106M380 57h25m-27 24h28m-29 26h30"/>
+      <path d="M413 141c20-68 13-89 19-124q13-10 23-4c10 27 9 75 5 128z"/>
+      <path d="M417 140q36-71 38-127c8 32 7 74 4 127z" fill="url(#glass)"/>
+      <path d="M413 141c19-63 14-99 19-124l10-1q0 67-17 125z" fill="url(#floor)"/>
+      <path d="M432 17q15 4 23-4m-25 20q20 4 29-1m-30 15q19 5 32-1m-33 16q21 6 34-1m-36 16q22 5 36-1m-39 16q21 5 39 0m-43 17q25 5 42 0m-45 15q25 5 44 0M417 140q36-71 38-127" fill="none"/>
+    </g>
+    <g stroke="#739cd3" stroke-width=".9" fill="white">
+      <path d="M282 142V79l10-9 7 11 1 61zM303 142V70l7 8v64z"/>
+      <path d="M282 142V79l10-9v72zM303 142V70l7 8v64z" fill="url(#glass)"/>
+      <path d="M310 141V89l14-6 6 5v53zM495 141V77h16v64z" fill="url(#floor)"/>
+      <path d="M496 81h14m-14 4h14m-7-8V63M292 80h7m-7 8h8m-8 8h7"/>
+    </g>
+    <use href="#office" transform="translate(141 96) scale(1 .7)"/>
+    <use href="#office" transform="translate(241 79) scale(1.25 .96)"/>
+    <use href="#office" transform="translate(468 82) scale(1.16 .91)"/>
+    <g stroke="#648dc5" stroke-width=".9" fill="white">
+      <path d="M112 142V119q17-6 36 0v23M120 126q8-13 21-2m82 19q19-46 37 0M300 142v-24l28-9 9 11v22m58 0v-35l16-4 7 8v31" />
+      <path d="M119 142v-23l11-2v25m171-1v-22l25-8v30m70 0v-33l13-2v35" fill="url(#glass)"/>
+      <path d="M30 142h539v4H30z" fill="url(#shade)"/>
+    </g>
+    <use href="#block" transform="translate(25 117) scale(1.1 .37)"/>
+    <use href="#block" transform="translate(147 119) scale(.66 .34)"/>
+    <use href="#block" transform="translate(241 111) scale(.92 .46)"/>
+    <use href="#block" transform="translate(334 108) scale(.8 .52)"/>
+    <use href="#block" transform="translate(417 118) scale(1 .36)"/>
+    <use href="#block" transform="translate(490 103) scale(1.24 .6)"/>
+    <g stroke="#81a5d1" stroke-width=".8">
+      <path d="M0 146h600m-530 3h90m12 0h130m18 0h150m12 0h92m-465 3h21m-14 3h39m4-3h64m-38 4h47m-30 3h11m28-6h49m11 2h62m-21-3h70m-39 5h42m10-4h50m-38 3h24m-12 3h14m10-7h77m-49 3h29"/>
+    </g>
+  </g>
+</svg>

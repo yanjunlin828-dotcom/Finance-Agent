@@ -53,7 +53,7 @@ def screen_source_labels(text, locations, known_locations):
             for length in range(4, len(issuer) + 1):
                 alias = issuer[:length]
                 if left.endswith(alias) and (len(left) == length or re.search(
-                        r'(?:[。；：，、]|出自|来自|取自|见|依据|根据)$', left[:-length].rstrip())):
+                        r'(?:[。；：，、]|出自|来自|取自|见|依据|根据|取|选取|采用|查阅|核对|定位到|定位于|列于|参考|参见|摘自|引自)$', left[:-length].rstrip())):
                     return True
         return False
 
@@ -74,8 +74,9 @@ def is_qualitative_judgment(statement, company, fiscal_years):
     """Allow identity/year labels, while financial quantities need typed anchors."""
     remainder = re.sub(r"(?<![A-Z0-9])"+re.escape(company)+r"(?![A-Z0-9])", "", statement)
     years = "(?:"+"|".join(str(year) for year in fiscal_years)+")"
-    remainder = re.sub(r"(?<!\d)"+years+r"(?:[—至/-]"+years+r")?年", "", remainder)
-    return re.search(r"\d|百分之[零一二三四五六七八九十百]+|[零一二三四五六七八九十百千万亿]+(?:元|个百分点|%)", remainder) is None
+    remainder = re.sub(r"(?<!\d)"+years+r"(?:\s*[、，,和及—–至/~-]\s*"+years+r")?\s*年", "", remainder)
+    return re.search(r"\d|百分之[零一二三四五六七八九十百]+|[零一二两三四五六七八九十百千万亿半]+"
+                     r"(?:元|个百分点|%|倍|成(?!本|品|果|交))", remainder) is None
 
 
 def is_qualitative_qualifier(detail, company, fiscal_years, refs, view, *, as_of=None):
@@ -205,9 +206,9 @@ def _validate_findings(packet, response, proposal, heads, local, combined, get, 
         record = heads.get(ref_key(claim.calculation_ref))
         if record is None or phenomenon.statement != numeric_statement(record):
             errors.append("数值句必须与登记数值模板完全一致")
-    if observation_boundary is not None:
-        # Only the post-validation projection of a verified single leaf supplies this anchor.
-        anchor = observation_boundary
+    observations = observation_boundary if isinstance(observation_boundary, tuple) else (
+        (observation_boundary,) if observation_boundary is not None else ())
+    for anchor in observations:
         key = ref_key(anchor.finding_ref)
         phenomenon = get(anchor.finding_ref, "PHENOMENON")
         origin = get(anchor.observation_ref, "OBSERVATION")

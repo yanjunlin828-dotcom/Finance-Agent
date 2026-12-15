@@ -9,25 +9,85 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import copy
+from functools import lru_cache
 from pathlib import Path
 from finresearch.contracts.metrics import stable_sha256
 from finresearch.contracts.planning_tree import (
     QUESTION_TREE_V1, CatalogDocument, MappedMetricLocation, PlanningCatalog,
 )
 from finresearch.contracts.research_v2 import CoverageItem, FinancialScope, calendar_date
-from finresearch.retrieval.corpus import file_sha256, ResearchCorpus, chunk_pages
+from finresearch.retrieval.corpus import file_sha256, ResearchCorpus, chunk_pages, filing_versions
 from finresearch.retrieval.multi_document import MultiDocumentRetriever
 from finresearch.storage.local_paths import io_path
 from finresearch.workflow.orchestration.session_executor import validate_input_lock
+from finresearch.workflow.orchestration.input_check_scope import input_check_scope
 from finresearch.workflow.orchestration.context_profiles import DEFAULT_CONTEXT_PROFILE, REVIEWED_CONTEXT_PROFILE, PROFILE_PROTOCOLS
 
 REGISTRY = "storage/s3/corpora/s3-semiconductor-equipment-ar-v1/ready.json"
+REMOTE_REGISTRY = "configs/s4/public_annual_filings.json"
 ADDITIONAL_FILINGS = {"cninfo-000001-2024-ar-1222806505": "configs/s4/pingan_2024_public_filing.json"}
 TREE_PLANNING_EXAMPLE = "examples/context_pipeline/最终示例输出/北方华创双问规划与取材验收样例.json"
 CONFIGS = {"protocol": "protocols/revenue_quality_v2.json", "mapping": "configs/s4/financial_source_map.json",
     "dictionary": "configs/s2/metric_dictionary.json", "ranking": "configs/s3/ranking_v2.json",
     "keywords": "configs/s1/retrieval_terms.json", "runtime": "configs/unified_v2/runtime.json",
     "material_limits": "configs/unified_v2/material_limits.json"}
+
+@lru_cache(maxsize=24)
+def _checked_cache(root, serialized, file_versions):
+    entry = json.loads(serialized)
+    ResearchCorpus(root, dict(status="READY", corpus_snapshot_id="verified-public-cache",
+                              documents=[entry]), retain_verified_pages=True)
+
+
+def cached_filing(root, entry, *, rebuild=False):
+    return verified_filing(root, entry, public_cache=True, rebuild=rebuild)
+
+
+def verified_filing(root, entry, *, public_cache=False, rebuild=False):
+    """Use the same content gate for local and cached filings. Listing never writes."""
+    from finresearch.ingestion.pdf_pages import PDFPageIngestor
+    if entry.get('status') != 'READY' and not (public_cache and entry.get('status') == 'REVIEWED_REMOTE'):
+        return None
+    root = root.resolve()
+    base = (root / 'storage/public_filings').resolve() if public_cache else root
+    snapshot, manifest = entry['snapshot'], entry['manifest']
+    paths = [manifest['local_path'], snapshot['pages_path'], snapshot['snapshot_manifest_path']]
+    pdf = (root / manifest['local_path']).resolve()
+    if not base.is_relative_to(root) or not all((root / p).resolve().is_relative_to(base) for p in paths):
+        return None
+    if not pdf.is_file() or snapshot['document_id'] != manifest['document_id']:
+        return None
+    folder = (base / ('verified-index' if public_cache else 'storage/verified-index')).resolve()
+    path = (folder / snapshot['snapshot_id']).resolve()
+    if not folder.is_relative_to(base) or not path.is_relative_to(folder):
+        return None
+    rebuilt = dict(snapshot, pages_path=(path/'pages.jsonl').relative_to(root).as_posix(),
+                   snapshot_manifest_path=(path/'snapshot.json').relative_to(root).as_posix())
+
+    def check(candidate):
+        ready = dict(entry, snapshot=candidate, status='READY')
+        try:
+            _checked_cache(root, json.dumps(ready, sort_keys=True), filing_versions(root, ready))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        return ready
+
+    if ready := check(snapshot) or check(rebuilt):
+        return ready
+    if not rebuild or path.exists():
+        return None
+    # Leave the registered files untouched. Never repair a changed original or
+    # promote newly parsed text with a different digest to a reviewed source.
+    try:
+        if pdf.stat().st_size != manifest['size_bytes'] or file_sha256(pdf) != manifest['sha256']:
+            return None
+        result = PDFPageIngestor(root, folder, snapshot_prefix='s3').import_document(manifest)
+        if result.snapshot_id != snapshot['snapshot_id'] or result.pages_sha256 != snapshot['pages_sha256']:
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return check(rebuilt)
+
 
 class UnifiedInputs:
     """Trusted application descriptor; models cannot supply root or file paths."""
@@ -42,8 +102,32 @@ class UnifiedInputs:
         self.context_profile = context_profile
         self.planning_ingress = planning_ingress
         self.config_paths = {**CONFIGS, 'protocol': PROFILE_PROTOCOLS[context_profile]}
-        registry_bytes = self.path(REGISTRY).read_bytes()
+        registry_path = REGISTRY
+        if planning_ingress == QUESTION_TREE_V1 and not (self.root / REGISTRY).is_file():
+            registry_path = REMOTE_REGISTRY
+        registry_bytes = self.path(registry_path).read_bytes()
         self.registry = json.loads(registry_bytes)
+        requested = set()
+        if public_filing_policy is not None:
+            from .public_filings import PublicFilingPolicy, reviewed_entry
+            policy = PublicFilingPolicy.model_validate(public_filing_policy)
+            requested.update(policy.local_document_ids or ())
+        if local_companies or requested:
+            self.registry['documents'] = [
+                ready for entry in self.registry['documents']
+                if (entry['manifest']['document_id'] in requested or
+                    local_companies and entry['manifest']['ts_code'] in local_companies)
+                and (ready := verified_filing(self.root, entry))]
+            present = {d["manifest"]["document_id"] for d in self.registry["documents"]}
+            if (self.root / REMOTE_REGISTRY).is_file():
+                for entry in self.read(REMOTE_REGISTRY)["reviewed_remote"]:
+                    doc = entry["manifest"]
+                    if doc["document_id"] in present or not (doc["document_id"] in requested or
+                            local_companies and doc["ts_code"] in local_companies):
+                        continue
+                    if ready := cached_filing(self.root, entry):
+                        self.config_paths["remote_registry"] = REMOTE_REGISTRY
+                        self.registry["documents"].append(ready)
         self.retain_verified_pages = local_companies is not None
         if self.retain_verified_pages:
             local_companies = frozenset(local_companies)
@@ -57,12 +141,16 @@ class UnifiedInputs:
         extensions = []
         self.local_filing_ids = frozenset(entry["manifest"]["document_id"] for entry in self.registry["documents"])
         if public_filing_policy is not None:
-            from .public_filings import PublicFilingPolicy, reviewed_entry
-            policy = PublicFilingPolicy.model_validate(public_filing_policy)
             if planning_ingress != QUESTION_TREE_V1:
                 raise ValueError("Public filings require the reviewed question-tree entry")
             entries = {entry["manifest"]["document_id"]: entry for entry in self.registry["documents"]}
             approved = set(policy.document_ids)
+            if approved - entries.keys() - ADDITIONAL_FILINGS.keys():
+                self.config_paths["remote_registry"] = REMOTE_REGISTRY
+                for entry in self.read(REMOTE_REGISTRY)["reviewed_remote"]:
+                    doc_id = entry["manifest"]["document_id"]
+                    if doc_id in approved:
+                        entries.setdefault(doc_id, entry)
             for doc_id in sorted(approved & ADDITIONAL_FILINGS.keys()):
                 path = ADDITIONAL_FILINGS[doc_id]
                 self.config_paths[doc_id] = path
@@ -109,18 +197,21 @@ class UnifiedInputs:
             raise ValueError("来源登记或财务映射未验收")
         # The registered original/page digests bind scoped evidence versions.
         # The corpus reader verifies those bytes before retaining frozen pages.
-        self.lock = {REGISTRY: hashlib.sha256(registry_bytes).hexdigest()}
+        self.lock = {registry_path: hashlib.sha256(registry_bytes).hexdigest()}
         paths = [*self.config_paths.values(), "environment/requirements.lock.txt"]
-        if planning_ingress == QUESTION_TREE_V1:
+        # The full prompt example is optional in source-only distributions.
+        if planning_ingress == QUESTION_TREE_V1 and (self.root / TREE_PLANNING_EXAMPLE).is_file():
             paths.append(TREE_PLANNING_EXAMPLE)
         if not self.retain_verified_pages:
             for entry in self.registry["documents"]:
                 paths.extend([entry["manifest"]["local_path"], entry["snapshot"]["pages_path"], entry["snapshot"]["snapshot_manifest_path"]])
         paths.extend(p.relative_to(self.root).as_posix() for p in (self.root / "src").rglob("*.py") if "__pycache__" not in p.parts)
+        scope = input_check_scope()
+        pinned = scope.digests if scope and scope.root == self.root else {}
         for path in sorted(set(paths)):
-            self.lock[path] = file_sha256(self.path(path))
+            self.lock[path] = pinned.get(path) or file_sha256(self.path(path))
         self.snapshot_id = self.registry["corpus_snapshot_id"]
-        self.snapshot_sha256 = self.lock[REGISTRY]
+        self.snapshot_sha256 = self.lock[registry_path]
         self.protocol_sha256 = self.lock[self.config_paths["protocol"]]
         self.capabilities = tuple(self.protocol["tools"])
         self.mapping_sha256 = self.lock[CONFIGS["mapping"]]
@@ -235,14 +326,21 @@ class UnifiedSources:
     def _load_corpus(self, registry):
         inputs = self.inputs
         corpus = ResearchCorpus(inputs.root, registry, retain_verified_pages=inputs.retain_verified_pages)
-        retriever = MultiDocumentRetriever(corpus, chunk_pages(corpus, inputs.configs["ranking"]),
-                                           inputs.configs["ranking"], inputs.configs["keywords"])
+        self._retriever = None
         mapping = inputs.configs["mapping"]
         if inputs.public_filing_policy is not None:
             mapping = {**mapping, "documents": [item for item in mapping["documents"]
                                                 if item["document_id"] in corpus.documents]}
-        self.corpus, self.retriever, self.mapping = corpus, retriever, mapping
+        self.corpus, self.mapping = corpus, mapping
         self.by_page = {(page.document_id, page.pdf_page): page for page in corpus.pages.values()}
+
+    @property
+    def retriever(self):
+        if self._retriever is None:
+            ranking = self.inputs.configs["ranking"]
+            self._retriever = MultiDocumentRetriever(self.corpus, chunk_pages(self.corpus, ranking),
+                                                      ranking, self.inputs.configs["keywords"])
+        return self._retriever
 
     def mount_public_filing(self, entry):
         doc_id = entry["manifest"]["document_id"]

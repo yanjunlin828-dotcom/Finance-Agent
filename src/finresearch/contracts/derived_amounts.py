@@ -41,9 +41,10 @@ class ReviewedAmountRule(V2Model):
     semantic_id: Identifier
     label: str = Field(min_length=2)
     confirmed: bool = Field(strict=True)
-    authority: Literal['DEVELOPMENT_REVIEW', 'HUMAN_REGISTERED']
+    authority: Literal['DEVELOPMENT_REVIEW', 'HUMAN_REGISTERED', 'PROTOCOL']
     review_basis_sha256: Digest
-    syntax: Literal['WHITESPACE_CNY_TABLE_1'] = 'WHITESPACE_CNY_TABLE_1'
+    syntax: Literal['WHITESPACE_CNY_TABLE_1', 'PRODUCT_REVENUE_CNY_1', 'SEGMENT_REVENUE_CNY_1',
+                    'INCOME_CNY_1'] = 'WHITESPACE_CNY_TABLE_1'
     alternative_index: int = Field(ge=0, strict=True)
     region_indexes: tuple[Annotated[int, Field(strict=True, ge=0)], ...] = Field(min_length=1)
     row_label: str = Field(min_length=1)
@@ -56,11 +57,14 @@ class ReviewedAmountRule(V2Model):
 
     @model_validator(mode='after')
     def reviewed_shape(self):
+        grouped = self.syntax == 'PRODUCT_REVENUE_CNY_1'
+        if (grouped or self.syntax in {'INCOME_CNY_1', 'SEGMENT_REVENUE_CNY_1'}) != (self.authority == 'PROTOCOL'):
+            raise ValueError('协议取值仅适用于已核对的分产品收入表和利润表')
         if (not self.confirmed or any(type(i) is not int or i < 0 for i in self.region_indexes)
                 or len(set(self.region_indexes)) != len(self.region_indexes)
                 or len(set(self.column_labels)) != len(self.column_labels)
                 or self.value_column >= len(self.column_labels)
-                or (self.column_labels[self.value_column] not in PERIOD_COLUMNS and
+                or (not grouped and self.column_labels[self.value_column] not in PERIOD_COLUMNS and
                     self.column_labels[self.value_column] != str(self.fiscal_year) + '年度')):
             raise ValueError('金额规则须明确审阅范围、唯一列及受支持期间表头')
         return self

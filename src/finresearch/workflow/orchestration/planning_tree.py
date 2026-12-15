@@ -10,7 +10,7 @@ from pydantic import Field
 from finresearch.contracts.metrics import stable_sha256
 from finresearch.contracts.planning_tree import (
     PLANNING_EXECUTION_POLICY, SOURCE_MAPPING_RECOVERY,
-    CalculationNeed, ExactSourceConstraint, ExactTarget, FilingSearchTarget,
+    AnnualMetricTarget, CalculationNeed, ExactSourceConstraint, ExactTarget, FilingSearchTarget,
     LeafNode, MappedMetricLocation, MetricNeed, NewsSearchTarget, PlanningCatalog,
     PlanningTreeProposal, ReportedAmountNeed, ReviewedExcerptLocation,
     ReviewedNeedTrace, TextEvidenceNeed, TreeExecutionReview, explicit_request_constraints,
@@ -162,13 +162,27 @@ class TreePlanningResult(V2Model):
         return frozenset(result)
 
     @property
+    def unavailable_inputs(self):
+        """Keep absent financial inputs on their own leaves when another read can run."""
+        if not self.allow_local_item_limits or not self.compilation:
+            return frozenset()
+        rows = self.compilation.execution_bindings()
+        if not any(row.need and row.status in {"READY", "PENDING_SEARCH"} for row in rows.values()):
+            return frozenset()
+        missing = {key for key, row in rows.items() if row.status == "UNMAPPED"}
+        return frozenset(n.id for n in self.proposal.evidence_needs if n.id in missing and (
+            isinstance(n, MetricNeed) and not isinstance(n.source_target, ExactTarget)
+            or isinstance(n, CalculationNeed) and missing.intersection(n.input_ids)))
+
+    @property
     def execution_blockers(self):
         blockers = self.compilation.blocking if self.compilation is not None else ()
         deferred = self.unqueried_disclosures
+        unavailable = self.unavailable_inputs
         evidence = {n.id: n for n in self.proposal.evidence_needs}
-        return tuple(b for b in blockers if b.status != 'UNMAPPED'
-                     or not isinstance(evidence[b.evidence_id], TextEvidenceNeed)
-                     or any((b.company_id, use.parent_requirement_id) not in deferred for use in b.uses))
+        return tuple(b for b in blockers if b.evidence_id not in unavailable and (
+                     b.status != 'UNMAPPED' or not isinstance(evidence[b.evidence_id], TextEvidenceNeed)
+                     or any((b.company_id, use.parent_requirement_id) not in deferred for use in b.uses)))
 
     @property
     def digest(self):
@@ -294,6 +308,17 @@ def _need(desc, uses, purpose, **arguments):
         **arguments)
 
 
+def matching_cells(desc, locations):
+    target = desc.source_target
+    if not (isinstance(target, AnnualMetricTarget) or
+            isinstance(target, FilingSearchTarget) and target.kind == "FILING_TABLE"):
+        return []
+    return [loc for loc in locations
+            if (loc.company_id, loc.metric_id, loc.fiscal_year, loc.statement_scope, loc.unit)
+            == (desc.company_id, desc.metric_id, desc.fiscal_year, desc.statement_scope, desc.unit)
+            and (isinstance(target, AnnualMetricTarget) or loc.reporting_year == target.reporting_year)]
+
+
 def _source_binding(desc, uses, locations):
     fields = dict(evidence_id=desc.id, company_id=desc.company_id, mandatory=desc.mandatory, uses=uses)
     target = desc.source_target
@@ -318,6 +343,13 @@ def _source_binding(desc, uses, locations):
         return MaterialBinding(**fields, status="AWAITING_C2", reason=reason,
             need=_need(desc, uses, reason, kind="TEXT_EVIDENCE", fiscal_year=target.reporting_year, query=target.query))
     if isinstance(desc, MetricNeed):
+        matches = matching_cells(desc, locations.values())
+        if len(matches) == 1:
+            reason = "按本地已核验年报行列读取"
+            return MaterialBinding(**fields, status="READY", reason=reason, metric_location=matches[0],
+                need=_need(desc, uses, reason, kind="METRIC", metric_id=desc.metric_id, fiscal_year=desc.fiscal_year))
+        if matches:
+            return MaterialBinding(**fields, status="UNMAPPED", reason="有多份同口径报表，尚未确定唯一版本")
         return MaterialBinding(**fields, status="UNMAPPED", reason="该指标还缺少与所需口径和年度对应的登记定位")
     reason = "在指定报告年度内按检索词寻找来源，保留实际命中的出处"
     return MaterialBinding(**fields, status="PENDING_SEARCH", reason=reason,
@@ -458,10 +490,13 @@ def verify_single_value_review(tree, registry, source_pages):
     """A single metric permits C2 evidence for its own original header and row."""
     from finresearch.contracts.context_quality_v2 import EvidenceRegistry
 
-    bindings = tree.compilation.bindings if tree.compilation else ()
+    registry = EvidenceRegistry.model_validate(registry)
+    company, = {r.company_id for r in registry.requirements}
+    bindings = [b for b in tree.compilation.bindings if b.company_id == company] if tree.compilation else ()
     if len(bindings) != 1:
         raise ValueError("单值模板缺少唯一的登记指标及来源位置")
-    registry = EvidenceRegistry.model_validate(registry)
+    if bindings[0].evidence_id in tree.unavailable_inputs and not registry.slices:
+        return
     location = bindings[0].metric_location
     if location is None:
         if bindings[0].statement is not None and not registry.slices:
@@ -550,6 +585,7 @@ def review_tree_execution(execution, tree, registry, declarations, amounts, *, s
     base = {need.local_id: need for need in execution.base_needs}
     planned = {need.local_id: need for need in execution.planned_needs}
     traces, constraints, upgraded = {}, {}, {}
+    amount_owners = defaultdict(dict)
     for declaration in declarations:
         requirement = requirements[declaration["item_id"]]
         for facet_input in declaration.get("facets", ()):
@@ -573,16 +609,23 @@ def review_tree_execution(execution, tree, registry, declarations, amounts, *, s
                         raise ValueError("C2 amount binding must use the matching reviewed rule, fiscal year and unit")
                     regions = rule.reference_regions
                     _verify_amount_target(desc, rule, tuple(slices[region] for region in regions), source_pages, row_aliases)
+                    # A shared read must still authorize the very same cell for
+                    # each owner. Only the per-item registration may differ.
+                    owners = amount_owners[evidence_id]
+                    if requirement.item_id in owners:
+                        raise ValueError("Duplicate amount binding for the same question")
+                    owners[requirement.item_id] = rule_id
+                    target = rule.model_dump(mode='json', exclude={'rule_id', 'item_id', 'facet_id'})
                 else:
                     if rule_id is not None:
                         raise ValueError("C2 text evidence cannot impersonate a reviewed amount")
                     regions = facet.alternatives[alt]
+                    target = regions
                 if evidence_id in upgraded:
-                    # The frozen binding already carries every declared use.
-                    if isinstance(desc, TextEvidenceNeed) and upgraded[evidence_id] == regions:
+                    if upgraded[evidence_id] == target:
                         continue
                     raise ValueError("Conflicting C2 planning binding for the same evidence ID")
-                upgraded[evidence_id] = regions
+                upgraded[evidence_id] = target
                 previous = base.pop(evidence_id, None) or planned.pop(evidence_id, None)
                 for index, region in enumerate(regions):
                     source = slices[region]
@@ -603,10 +646,21 @@ def review_tree_execution(execution, tree, registry, declarations, amounts, *, s
                     traces[need_id] = ReviewedNeedTrace(need_id=need_id, origin="C2_REVIEW", reason=reason,
                         answer_item_ids=need.answer_item_ids, leaf_ids=tuple(use.leaf_id for use in binding.uses),
                         evidence_id=evidence_id, amount_rule_id=rule_id)
+    for key, trace in traces.items():
+        owners = amount_owners.get(trace.evidence_id)
+        if owners and len(trace.answer_item_ids) > 1:
+            traces[key] = trace.model_copy(update={'amount_rules_by_item': dict(owners)})
     unresolved = [b.evidence_id for b in bindings.values()
                   if b.mandatory and b.status == "AWAITING_C2" and b.evidence_id not in upgraded]
     if unresolved:
-        raise ValueError("REVIEW_REQUIRED: 未登记必需金额证据的审阅规则：" + ", ".join(unresolved))
+        # Never execute a raw amount query as a free-text substitute. The
+        # immutable binding stays on its leaf, outside the executable reads.
+        if not (tree.allow_local_item_limits and tree.material_review_scope is None
+                and all(r.authority == 'PROTOCOL' and r.confirmed for r in registry.requirements)):
+            raise ValueError("REVIEW_REQUIRED: 未登记必需金额证据的审阅规则：" + ", ".join(unresolved))
+        for evidence_id in unresolved:
+            base.pop(evidence_id, None)
+            planned.pop(evidence_id, None)
     for need in (*base.values(), *planned.values()):
         if need.local_id in traces:
             continue
@@ -627,6 +681,7 @@ def review_tree_execution(execution, tree, registry, declarations, amounts, *, s
     unqueried = tree.unqueried_disclosures
     review = TreeExecutionReview(planning_sha256=tree.compilation.planning_sha256,
         catalog_sha256=tree.catalog.digest, source_constraints=constraints, needs=tuple(traces.values()),
+        deferred_need_ids=tuple(unresolved),
         unqueried_item_ids=tuple(i.item_id for i in tree.proposal.answer_items if company in i.company_ids
                                 and (company, i.parent_requirement_id) in unqueried))
     return FrozenExecutionPlan.model_validate({**execution.model_dump(mode="json"),
@@ -757,8 +812,8 @@ def tree_view(store, tree, snapshot):
         first_row = len(rows)
         for trace in review.needs:
             source = review.source_constraints.get(trace.need_id)
-            amount = next((binding for binding in amounts if binding["rule_id"] == trace.amount_rule_id
-                           and binding["item_id"] in trace.answer_item_ids), None)
+            amount = next((binding for binding in amounts
+                           if binding["rule_id"] == trace.rule_for(binding["item_id"])), None)
             rows.append({"trace": trace.model_dump(mode="json"), "need": needs[trace.need_id].model_dump(mode="json"),
                 "expected_source": source.model_dump(mode="json") if source is not None else None,
                 "actual_reads": list(actual[trace.need_id].values()), "adopted_amount": amount,
@@ -802,19 +857,20 @@ def tree_view(store, tree, snapshot):
         **({"analysis_leaf_adoption": analysis_leaves} if analysis_leaves else {})}
 
 
-def _reviewed_table_span(source, proof, document, company):
+def _reviewed_table_span(source, proof, document, company, *, allow_exact_row=False):
     """Match reviewed original lines to the exact page and row used for the observation."""
     loc, row = proof['location'], proof['row']
     origin = source.origin
     if (source.company_id != company or source.fiscal_year != loc['reporting_year']
             or document.company_id != company or document.fiscal_year != source.fiscal_year
             or origin.document_id != loc['document_id'] or origin.pdf_page != loc['pdf_page']
-            or origin.pdf_page != loc['header_page'] or origin.document_sha256 != row['document_sha256']
+            or origin.document_sha256 != row['document_sha256']
             or origin.snapshot_id != row['snapshot_id'] or source.column_start != 0):
         return None
     lines = source.text.split('\n')
     first, last = source.line_start, source.line_start + len(lines) - 1
-    if (last != row['line_end'] or first >= row['line_start']
+    exact_row = (allow_exact_row and (first, last, source.text) == (row['line_start'], row['line_end'], row['text']))
+    if not exact_row and (origin.pdf_page != loc['header_page'] or last != row['line_end'] or first >= row['line_start']
             or not re.fullmatch(r'(?:\d+[、.]\s*)?' + re.escape(loc['table']), lines[0].strip())
             or not all(marker in source.text for marker in loc['header_excerpts'])):
         return None
@@ -838,6 +894,7 @@ def _include_reviewed_table_context(leaves, trees, records, mapped, company, reg
                       for group in facet.alternatives if len(group) == 1]
         for req in registry.requirements if req.confirmed and req.company_id == company
     }
+    automatic = {r.item_id for r in registry.requirements if r.authority == 'PROTOCOL' and r.company_id == company}
     for tree in trees:
         item_id = tree['answer_item_id']
         reviewed = by_item.get(item_id)
@@ -858,13 +915,16 @@ def _include_reviewed_table_context(leaves, trees, records, mapped, company, reg
                     reference = ref.model_dump(mode='json')
                     for proof in mapped.get(key, ()):
                         for source in reviewed:
-                            span = _reviewed_table_span(source, proof, document.payload, company)
+                            span = _reviewed_table_span(source, proof, document.payload, company, allow_exact_row=item_id in automatic)
                             if span is not None:
                                 identifier = stable_sha256([item_id, span, reference])
-                                candidates[identifier] = dict(evidence_id='table-context-' + identifier[:24],
-                                    company_id=company, mandatory=False, kind='TEXT_EVIDENCE',
-                                    need_ids=need_ids, amount_rule_ids=[], state='AVAILABLE',
-                                    required_ranges=[span], refs=[reference], calculation_limits=[])
+                                candidate = candidates.setdefault(identifier, dict(
+                                    evidence_id='table-context-' + identifier[:24], company_id=company,
+                                    mandatory=False, kind='TEXT_EVIDENCE', need_ids=need_ids,
+                                    amount_rule_ids=[], state='AVAILABLE', required_ranges=[span],
+                                    refs=[reference], calculation_limits=[]))
+                                if item_id in automatic:
+                                    candidate.setdefault('verified_metrics', []).append(records[key].ref.model_dump(mode='json'))
             if len(candidates) == 1:
                 rows.append(next(iter(candidates.values())))
 
@@ -888,6 +948,8 @@ def planning_leaf_workset(tree, execution, acquisitions, current, *, registry=No
     acquired = defaultdict(dict)
     mapped = defaultdict(list)
     attempted_missing = set()
+    calculation_limits = {}
+    unavailable = tree.unavailable_inputs
     for acquisition in acquisitions:
         result = acquisition["result"]
         if acquisition["company_id"] != company:
@@ -897,8 +959,14 @@ def planning_leaf_workset(tree, execution, acquisitions, current, *, registry=No
             if link["need"] != frozen.get(need_id):
                 continue
             constraint = review.source_constraints.get(need_id)
-            if result["status"] in {"NO_HIT", "UNAVAILABLE"}:
+            if result["status"] in {"NO_HIT", "UNAVAILABLE", "TRANSIENT_FAILURE", "AMBIGUOUS"}:
                 attempted_missing.add(need_id)
+            # Failed calculations have no numeric ref. The exact frozen read
+            # still tells us why a comparison was undefined.
+            if (tree.allow_local_item_limits and result["status"] == "UNAVAILABLE"
+                    and link["need"]["kind"] == "CALCULATION"
+                    and result.get("failure_type") in {"NEGATIVE_BASE", "ZERO_DENOMINATOR", "INCOMPARABLE"}):
+                calculation_limits[need_id] = result["failure_type"]
             if result["status"] != "FOUND":
                 continue
             if constraint and (result.get("source_verification") or {}).get("source_sha256") != constraint.digest:
@@ -921,7 +989,8 @@ def planning_leaf_workset(tree, execution, acquisitions, current, *, registry=No
     for binding in tree.compilation.bindings:
         desc = descriptors[binding.evidence_id]
         traces = by_evidence[binding.evidence_id]
-        refs, invalid = {}, set()
+        refs = {}
+        invalid = {calculation_limits[t.need_id] for t in traces if t.need_id in calculation_limits}
         required_ranges = []
         expected_kind = {"METRIC": "OBSERVATION", "CALCULATION": "CALCULATION",
                          "TEXT_EVIDENCE": "EVIDENCE", "REPORTED_AMOUNT": "EVIDENCE"}.get(desc.kind)
@@ -929,7 +998,9 @@ def planning_leaf_workset(tree, execution, acquisitions, current, *, registry=No
             for key, record in acquired[trace.need_id].items():
                 if expected_kind and record.payload.kind != expected_kind:
                     continue
-                if desc.kind == "TEXT_EVIDENCE" and record.payload.kind == "EVIDENCE":
+                # A table header may also be delivered by a broader excerpt
+                # from a sibling. Bind the exact page and lines, not its ID alone.
+                if desc.kind in {"TEXT_EVIDENCE", "REPORTED_AMOUNT"} and record.payload.kind == "EVIDENCE":
                     for locator in record.payload.locators:
                         last_line = locator.text.rsplit("\n", 1)[-1]
                         region = dict(document_id=locator.document_id, document_sha256=locator.document_sha256,
@@ -943,25 +1014,30 @@ def planning_leaf_workset(tree, execution, acquisitions, current, *, registry=No
                     refs[key] = record.ref.model_dump(mode="json")
         state = ("AVAILABLE" if refs else "NOT_COMPARABLE" if invalid else
                  "MISSING" if traces else binding.status)
-        if desc.kind == "TEXT_EVIDENCE" and any(not acquired[t.need_id] for t in traces):
+        if desc.kind in {"TEXT_EVIDENCE", "REPORTED_AMOUNT"} and any(not acquired[t.need_id] for t in traces):
             state = "MISSING"
         required_ranges.sort(key=lambda r: (r["document_id"], r["document_sha256"], r["snapshot_id"],
                                             r["pdf_page"], r["start"], r["end"]))
-        search_hits = required_ranges and all(t.need_id not in review.source_constraints for t in traces)
+        search_hits = (desc.kind == "TEXT_EVIDENCE" and required_ranges
+                       and all(t.need_id not in review.source_constraints for t in traces))
         for use in binding.uses:
             if use.answer_item_id not in items:
                 continue
             local = binding.company_id == company
             executed_here = local and use.leaf_id not in bypassed
             leaf_state = state if executed_here else binding.status
+            if executed_here and binding.mandatory and binding.evidence_id in unavailable:
+                read_limits[use.leaf_id] = 'MATERIAL_SOURCE_UNMAPPED'
             if (tree.allow_local_item_limits and executed_here and binding.mandatory
-                    and desc.kind == "TEXT_EVIDENCE" and state == "MISSING"
+                    and state == "MISSING"
                     and any(t.need_id in attempted_missing and not acquired[t.need_id] for t in traces)):
-                read_limits[use.leaf_id] = "AUTHORIZED_DISCLOSURE_NOT_FOUND"
+                read_limits[use.leaf_id] = ("AUTHORIZED_DISCLOSURE_NOT_FOUND" if desc.kind == "TEXT_EVIDENCE"
+                                                else "AUTHORIZED_MATERIAL_NOT_FOUND")
             leaves[use.leaf_id].append({"evidence_id": binding.evidence_id, "company_id": binding.company_id,
                 "mandatory": binding.mandatory, "kind": desc.kind,
                 "need_ids": [trace.need_id for trace in traces] if executed_here else [],
-                "amount_rule_ids": sorted({trace.amount_rule_id for trace in traces if trace.amount_rule_id}) if executed_here else [],
+                "amount_rule_ids": sorted({rid for trace in traces if (rid := trace.rule_for(use.answer_item_id))})
+                                   if executed_here else [],
                 "state": leaf_state if local else "OTHER_COMPANY",
                 **({"required_ranges": required_ranges} if executed_here and required_ranges else {}),
                 **({"match_any_range": True} if executed_here and search_hits else {}),
@@ -970,6 +1046,9 @@ def planning_leaf_workset(tree, execution, acquisitions, current, *, registry=No
     trees = [value.model_dump(mode="json") for value in tree.proposal.question_trees if value.answer_item_id in items]
     if registry is not None:
         _include_reviewed_table_context(leaves, trees, records, mapped, company, registry)
+    for leaf, rows in leaves.items():
+        if any(r['mandatory'] and r['state'] == 'AWAITING_C2' for r in rows):
+            read_limits[leaf] = 'AMOUNT_RULE_UNAVAILABLE'
     for question in trees:
         if question["answer_item_id"] in review.unqueried_item_ids:
             for node in question["nodes"]:
@@ -1033,6 +1112,26 @@ def effective_question_tree(workset, item_id):
     return QuestionTree.model_validate(dict(raw, nodes=nodes))
 
 
+def _followup_excerpt(query, hits):
+    """Select one contiguous excerpt. Do not pass neighboring pages as the requested fact."""
+    from finresearch.retrieval.disclosure import disclosure_lines
+
+    best, excerpt = 0, None
+    for origin, loc in hits:
+        lines = loc['text'].split('\n')
+        span = disclosure_lines(query, loc['text'], 1, len(lines))
+        if not span or span[0] <= best:
+            continue
+        best, first, end = span
+        start = first - 1
+        left = sum(len(line) + 1 for line in lines[:start])
+        right = left + len('\n'.join(lines[start:end]))
+        region = {k: origin[k] for k in ('document_id', 'document_sha256', 'snapshot_id', 'pdf_page')}
+        region.update(start=[loc['line_start'] + start, 0], end=[loc['line_start'] + end - 1, len(lines[end - 1])])
+        excerpt = dict(origin, start=left, end=right), region
+    return excerpt
+
+
 def bind_node_read(packet, bundle, registry, owner):
     """Only this READ's current versions, clipped to complete reviewed ranges of its owning item."""
     from finresearch.workflow.orchestration.node_analysis import LocalGapUnavailable
@@ -1051,20 +1150,19 @@ def bind_node_read(packet, bundle, registry, owner):
     source_leaf = owner['node_id']
     read = dict(node_id=source_leaf, proof=owner['proof'], action_id=result.action_id)
 
-    def without_new_evidence(reason):
-        from finresearch.workflow.orchestration.node_analysis import company_node_work_id
-        if owner['work_item_id'] != company_node_work_id(packet.company_id):
-            raise LocalGapUnavailable(reason)
+    def without_new_evidence(outcome):
         # The authorized attempt is spent. Keep this leaf and its original
         # evidence, and allow the existing limited-answer path to finish it.
-        workset['node_read'] = dict(read, no_new_evidence=True)
+        workset['node_read'] = dict(read, no_new_evidence=True, outcome=outcome)
+        if getattr(result, 'failure_type', None) == 'NO_NEW_RANGE':
+            workset['node_read']['missing'] = need['purpose']
         return packet.model_copy(update={'planning_leaf_workset': workset})
 
-    if result.status == 'NO_HIT':
-        return without_new_evidence('Local material outcome: NO_HIT')
+    if result.status in ('NO_HIT', 'UNAVAILABLE', 'AMBIGUOUS', 'TRANSIENT_FAILURE'):
+        return without_new_evidence(result.status)
     if result.status != 'FOUND':
         raise LocalGapUnavailable('Local material outcome: ' + result.status)
-    sources = {}
+    sources, hits = {}, []
     for ref in result.refs:
         record, = [r for r in data['records'] if r['ref'] == ref.model_dump(mode='json') and r['lifecycle'] == 'CURRENT']
         payload = record['payload']
@@ -1077,10 +1175,14 @@ def bind_node_read(packet, bundle, registry, owner):
             origin = dict(source_ref=record['ref'], locator_index=i, start=0, end=len(loc['text']),
                           **{k: loc[k] for k in ('document_id','document_sha256','snapshot_id','pdf_page')})
             sources.setdefault(loc['pdf_page'], []).append(origin)
+            if record['ref'] not in need['target_refs'] and loc['text'].strip():
+                hits.append((origin, loc))
     requirement, = [r for r in registry.requirements if r.company_id == packet.company_id and r.item_id == owner['item_id']]
     reference = {s.origin: s for s in registry.slices}
     extra = []
-    for facet in requirement.facets:
+    protocol = (requirement.authority == 'PROTOCOL'
+                and requirement.requirement_id == 'protocol-' + stable_sha256([packet.company_id, owner['item_id']])[:20])
+    for facet in (() if protocol else requirement.facets):
         for alt, group in enumerate(facet.alternatives):
             if not group:
                 continue
@@ -1104,8 +1206,32 @@ def bind_node_read(packet, bundle, registry, owner):
                     company_id=packet.company_id, mandatory=False, kind='TEXT_EVIDENCE', need_ids=[routed['local_id']],
                     amount_rule_ids=[], state='AVAILABLE', refs=list(refs.values()), calculation_limits=[],
                     required_ranges=ranges, read_origins=origins, facet_id=facet.facet_id))
+    # Protocol keyword searches use the same actual, versioned excerpt boundaries
+    # as first-pass text searches. A hit is a candidate, never an adopted claim.
+    from finresearch.retrieval.disclosure import focus_query
+    cuts = []
+    if protocol and owner.get('read_ranges') and focus_query(need['query']) == '营业收入构成':
+        # The material action already clipped the unit, continuation or note. Running
+        # a second keyword filter would drop the unit and any wrapped row labels.
+        for origin, loc in hits:
+            region = {k: origin[k] for k in ('document_id', 'document_sha256', 'snapshot_id', 'pdf_page')}
+            region.update(start=[loc['line_start'], 0], end=[loc['line_end'], len(loc['text'].split('\n')[-1])])
+            cuts.append((origin, region))
+    elif protocol and (hit := _followup_excerpt(need['query'], hits)):
+        cuts.append(hit)
+    for origin, region in cuts:
+        if any(all(r[k] == region[k] for k in ('document_id', 'document_sha256', 'snapshot_id', 'pdf_page'))
+               and r['start'] <= region['start'] and r['end'] >= region['end'] for r in owner.get('read_ranges', ())):
+            continue
+        key = [owner['proof'], result.action_id]
+        if len(cuts) > 1:
+            key.append(region)
+        extra.append(dict(evidence_id='read-' + stable_sha256(key)[:24],
+            company_id=packet.company_id, mandatory=False, kind='TEXT_EVIDENCE', need_ids=[routed['local_id']],
+            amount_rule_ids=[], state='AVAILABLE', refs=[origin['source_ref']], calculation_limits=[],
+            required_ranges=[region], read_origins=[origin], match_any_range=True))
     if not extra:
-        return without_new_evidence('No complete reviewed range for this item in the local read')
+        return without_new_evidence('NO_REVIEWED_RANGE')
     if (revision := owner.get('local_refinement')) is not None:
         if (revision['original_adoption_sha256'] != owner['proof'] or revision['need_sha256'] != stable_sha256(need)
                 or revision['node_id'] != source_leaf or revision['item_id'] != owner['item_id']):
@@ -1127,6 +1253,8 @@ def bind_node_read(packet, bundle, registry, owner):
     else:
         workset['leaf_evidence'][source_leaf].extend(extra)
     workset['node_read'] = dict(node_id=source_leaf, proof=owner['proof'], action_id=result.action_id)
+    if protocol:
+        workset['node_read'].update(protocol_item=owner['item_id'], need_sha256=stable_sha256(need))
     return packet.model_copy(update={'planning_leaf_workset':workset})
 
 
@@ -1138,7 +1266,13 @@ def _covered_text(evidence, available):
         contributors = {}
         page = tuple(target[k] for k in ("document_id", "document_sha256", "snapshot_id", "pdf_page"))
         cursor, end = tuple(target["start"]), tuple(target["end"])
-        for left, right, ref in available.get(page, ()):
+        intervals = available.get(page, ())
+        # Prefer the complete original locator to a patchwork of overlapping sibling excerpts.
+        whole = [entry for entry in intervals if entry[0] <= cursor and entry[1] >= end]
+        if whole:
+            intervals = [min(whole, key=lambda entry: (entry[2] not in evidence.get("refs", ()),
+                                                       entry[:2] != (cursor, end)))]
+        for left, right, ref in intervals:
             if left > cursor or cursor >= end:
                 break
             if right > cursor:
@@ -1246,7 +1380,7 @@ def planning_leaf_adoption(packet, projection, response, adoption, amounts):
             for evidence in workset["leaf_evidence"][node["id"]]:
                 used, covered = [], []
                 candidate_refs = evidence["refs"]
-                if evidence.get("required_ranges"):
+                if evidence["kind"] == "TEXT_EVIDENCE" and evidence.get("required_ranges"):
                     candidate_refs = []
                     if evidence["state"] == "DELIVERED":
                         used, covered = _covered_text(evidence, intervals)

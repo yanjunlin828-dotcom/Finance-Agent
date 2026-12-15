@@ -25,6 +25,15 @@ def test_registered_scope_controls_local_and_public_choices():
         desk.create({**body, 'mode': 'example', 'question': '另一个问题'})
 
 
+def test_question_search_includes_registered_aliases_and_public_issuers():
+    options = ResearchDesk(ROOT).options()
+    aliases = {row["id"]: row["aliases"] for row in options["companies"]}
+    assert "NAURA" in aliases["002371.SZ"]
+    assert "ACMR Shanghai" in aliases["688082.SH"]
+    assert "平安银行" in aliases["000001.SZ"]
+    assert all(row["name"] in row["aliases"] for row in options["companies"])
+
+
 def test_handoff_exposes_proven_local_reads_and_preserves_the_archive(tmp_path):
     name = 'research-' + '1' * 32
     form = {'question': '核查年报', 'companies': ['002371.SZ'], 'years': [2024], 'asOf': '2025-04-30',
@@ -203,6 +212,8 @@ def test_local_revenue_publication_and_immutable_submission(tmp_path, monkeypatc
     task = desk.create(body)
     assert task['state']['status'] == 'PUBLISHED' and task['maximumSourceRequests'] == 0
     assert task['localRevenue'] and not task['acceptsResponse']
+    assert task['study']['version'] == 2 and task['study']['subjects'] == ['002371.SZ']
+    assert task['study']['time'] == {'fiscalYears': [2024]} and task['study']['budget']['maximumCalls'] == 0
     assert desk.create(body) == task and desk.snapshot(task['id']) == task
     assert reads == [body['submissionId']]
 

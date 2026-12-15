@@ -28,28 +28,31 @@ def _mapped_row_range(packet, record, proof):
 
 def project_single_observation(response, context, requirements, leaves):
     """Attach exactly one registered cell to a source-limited parent; retain its evaluation."""
-    from finresearch.contracts.context_analysis import ObservationFindingBoundary
     from finresearch.contracts.quality_v1 import AnalysisResponseQuality
-    from finresearch.workflow.analysis.context_attribution import numeric_source_attribution
 
-    parents = requirements.compiled.parent_resolutions
-    if len(parents) != 1 or parents[0].selected_template != "SINGLE_VALUE":
-        return None
     if len(response.answer_item_evaluations) != 1 or len(leaves["leaves"]) != 1 or len(leaves["roots"]) != 1:
         return None
     evaluation = response.answer_item_evaluations[0]
     leaf_id, leaf = next(iter(leaves["leaves"].items()))
     root = leaves["roots"].get(leaf_id)
     answer = leaf["answer"]
-    if (not root or root["required_evidence_state"] != "USED" or root["answer_item_id"] != evaluation.item_id
-            or answer["status"] != "ANSWERED" or evaluation.status != "LIMITED"
+    local = [r for r in leaf["evidence"] if r["delivery_state"] != "OTHER_COMPANY"]
+    used = [r for r in local if r["used_refs"]]
+    partial = (answer["status"] == "LIMITED" and bool(answer["limitation"])
+               and any(r["mandatory"] and r["delivery_state"] == "MISSING" for r in local))
+    parents = requirements.compiled.parent_resolutions
+    if len(parents) != 1 or not partial and parents[0].selected_template != "SINGLE_VALUE":
+        return None
+    if (not root or root["answer_item_id"] != evaluation.item_id
+            or not (partial or answer["status"] == "ANSWERED" and root["required_evidence_state"] == "USED")
+            or evaluation.status != "LIMITED"
             or evaluation.finding_refs or evaluation.gap_refs or response.proposal.needs
             or response.proposal.mutations or response.proposal.stop_reason != "NO_ACTIONABLE_GAP"
-            or any(q.reason_code != "SOURCE_BOUNDARY" for q in evaluation.limitation_requirements)):
+            or any(q.reason_code not in {"SOURCE_BOUNDARY", "MISSING_EVIDENCE"} for q in evaluation.limitation_requirements)):
         return None
-    if len(leaf["evidence"]) != 1:
+    if len(used) != 1 or any(not r["used_refs"] and r["delivery_state"] != "MISSING" for r in local):
         return None
-    evidence = leaf["evidence"][0]
+    evidence, = used
     if not evidence["mandatory"] or evidence["delivery_state"] != "DELIVERED" or len(evidence["used_refs"]) != 1:
         return None
     ref = evidence["used_refs"][0]
@@ -60,44 +63,87 @@ def project_single_observation(response, context, requirements, leaves):
     matches = [m for m in packet["material_results"] if m["status"] == "FOUND" and m["refs"] == [ref]
                and m["actual_need"]["local_id"] == evidence["evidence_id"]
                and m["actual_need"]["answer_item_ids"] == [item]]
-    if len(matches) != 1 or (proof := matches[0].get("source_verification") or {}).get("kind") != "MAPPED_METRIC":
+    if len(matches) != 1 or (proof := matches[0].get("source_verification") or {}).get("kind") not in {
+            "MAPPED_METRIC", "STATEMENT_FIELD"}:
         return None
     record = next(r for r in packet["records"] if r["ref"] == ref)
-    obs = record["payload"]["observation"]
-    location, need = proof["location"], matches[0]["actual_need"]
-    if (record["lifecycle"] != "CURRENT" or record["validation"] == "REJECTED"
-            or obs["review_status"] not in {"SOURCE_CHECKED", "HUMAN_VERIFIED"} or obs["value_status"] != "OBSERVED"
-            or obs["currency"] != "CNY" or obs["standard_unit"] != "CNY_YUAN" or obs["statement_scope"] != "CONSOLIDATED"
-            or (obs["observation_id"], obs["standard_value"], obs["standard_unit"]) !=
-               (proof["observation_id"], proof["value"], proof["unit"])
-            or any(obs[k] != need[k] or obs[k] != location[k] for k in ("company_id", "metric_id", "fiscal_year"))
-            or obs["company_id"] != evaluation.company_id or obs["document_id"] != location["document_id"]
-            or obs["document_sha256"] != proof["row"]["document_sha256"]
-            or obs["document_published_on"] > packet["spec"]["scope"]["as_of"]):
-        raise ValueError("单值观察与已核文档、年度、指标或来源版本不一致")
     if any(r.model_dump(mode="json") not in [ref, *record["payload"]["dependencies"]]
            for q in evaluation.limitation_requirements for r in q.refs):
         return None
-    statement = f'{obs["fiscal_year"]}年度{location["table"]}“{location["row_prefix"]}”取该年度列的登记金额。'
-    finding = {"record_id": "leaf-observation-" + stable_sha256([leaf_id, item, ref])[:24],
-               "version": 1, "kind": "PHENOMENON"}
-    ceiling = next(r["assertion_ceiling"] for r in context["registry"]["requirements"]
-                   if (r["company_id"], r["item_id"]) == (evaluation.company_id, item))
-    boundary = ObservationFindingBoundary(company_id=evaluation.company_id, item_id=item, finding_ref=finding,
-        observation_ref=ref, leaf_id=leaf_id, evidence_id=evidence["evidence_id"], known_facts=[statement],
-        unknowns=[answer["limitation"]] if answer["limitation"] else [], assertion_ceiling=ceiling,
-        number_source=numeric_source_attribution(packet, record), row_range=_mapped_row_range(packet, record, proof))
+    mutation, boundary = observation_finding(context, evaluation.company_id, item, leaf_id, evidence["evidence_id"],
+                                             ref, matches[0], [answer["limitation"]] if answer["limitation"] else [])
+    finding = boundary.finding_ref.model_dump(mode="json")
+    statement, = boundary.known_facts
+    ceiling = boundary.assertion_ceiling
     data = response.model_dump(mode="json")
-    data["proposal"]["mutations"].append({"operation": "CREATE", "local_id": finding["record_id"],
-        "reason": "程序按已接受的唯一叶答案登记原表观察。",
-        "payload": {"kind": "PHENOMENON", "phenomenon_type": "NUMERIC", "company_id": evaluation.company_id,
-                    "fiscal_year": obs["fiscal_year"], "statement": statement, "relevance": ceiling,
-                    "limitations": list(boundary.unknowns), "dependencies": [ref]}})
+    data["proposal"]["mutations"].append(mutation)
     parent = data["answer_item_evaluations"][0]
+    # The leaf and its parent can describe the same gap in different words.
+    # Carry the original, validated limitation along with its own observation.
+    if partial and not any(q["detail"] == answer["limitation"] for q in parent["limitation_requirements"]):
+        parent["limitation_requirements"].append(dict(
+            reason_code="MISSING_EVIDENCE", detail=answer["limitation"], refs=[ref]))
     parent.update(finding_refs=[finding], basis_refs=[ref], finding_reviews=[{"finding_ref": finding,
         "basis_refs": [ref], "observation": statement, "contribution": "DESCRIBE",
         "effect": "程序仅交接已核验的原表单值。", "boundary": ceiling}])
     return AnalysisResponseQuality.model_validate(data), boundary
+
+
+def observation_finding(context, company, item, leaf_id, evidence_id, ref, result, unknowns):
+    """Recheck the registered observation and original field before creating a numeric finding."""
+    from finresearch.contracts.context_analysis import ObservationFindingBoundary
+    from finresearch.workflow.analysis.context_attribution import numeric_source_attribution
+    packet = context["canonical_packet"]
+    proof = result["source_verification"]
+    record = next(r for r in packet["records"] if r["ref"] == ref)
+    obs = record["payload"]["observation"]
+    need = result["actual_need"]
+    if proof["kind"] == "STATEMENT_FIELD":
+        source_ref, = record["payload"]["dependencies"]
+        source = next(r for r in packet["records"] if r["ref"] == source_ref)
+        field = source["payload"]["statement"]
+        if (source["lifecycle"] != "CURRENT" or source["validation"] == "REJECTED"
+                or field != {k: v for k, v in proof.items() if k not in {"kind", "source_sha256"}}
+                or len(obs["evidence_refs"]) != 1 or obs["evidence_refs"][0]["evidence_id"] != source_ref["record_id"]
+                or obs["evidence_refs"][0]["json_pointer"] != field["json_pointer"]
+                or obs["document_sha256"] != field["response_sha256"]
+                or obs["standard_value"] != field["value"] or obs["standard_unit"] != field["unit"]
+                or obs["document_published_on"] != field["version_date"]
+                or any(obs[k] != field[k] for k in ("period_start", "period_end", "statement_scope"))):
+            raise ValueError("单值观察与已核报表字段不一致")
+        location = field
+        origin = {"statement_ref": source_ref}
+        statement = f'{obs["fiscal_year"]}年度{obs["evidence_refs"][0]["source_label"]}取该年度的登记金额。'
+    else:
+        location = proof["location"]
+        if ((obs["observation_id"], obs["standard_value"], obs["standard_unit"]) !=
+                (proof["observation_id"], proof["value"], proof["unit"])
+                or obs["document_id"] != location["document_id"]
+                or obs["document_sha256"] != proof["row"]["document_sha256"]):
+            raise ValueError("单值观察与登记原表不一致")
+        origin = {"row_range": _mapped_row_range(packet, record, proof)}
+        statement = f'{obs["fiscal_year"]}年度{location["table"]}“{location["row_prefix"]}”取该年度列的登记金额。'
+    if (record["lifecycle"] != "CURRENT" or record["validation"] == "REJECTED"
+            or obs["review_status"] not in {"SOURCE_CHECKED", "HUMAN_VERIFIED"} or obs["value_status"] != "OBSERVED"
+            or obs["currency"] != "CNY" or obs["standard_unit"] != "CNY_YUAN" or obs["statement_scope"] != "CONSOLIDATED"
+            or any(obs[k] != need[k] or obs[k] != location[k] for k in ("company_id", "metric_id", "fiscal_year"))
+            or obs["company_id"] != company or obs["observation_id"] != ref["record_id"]
+            or obs["document_published_on"] > packet["spec"]["scope"]["as_of"]):
+        raise ValueError("单值观察与已核文档、年度、指标或来源版本不一致")
+    finding = {"record_id": "leaf-observation-" + stable_sha256([leaf_id, item, ref])[:24],
+               "version": 1, "kind": "PHENOMENON"}
+    ceiling = next(r["assertion_ceiling"] for r in context["registry"]["requirements"]
+                   if (r["company_id"], r["item_id"]) == (company, item))
+    boundary = ObservationFindingBoundary(company_id=company, item_id=item, finding_ref=finding,
+        observation_ref=ref, leaf_id=leaf_id, evidence_id=evidence_id, known_facts=[statement],
+        unknowns=list(unknowns), assertion_ceiling=ceiling,
+        number_source=numeric_source_attribution(packet, record), **origin)
+    mutation = {"operation": "CREATE", "local_id": finding["record_id"],
+        "reason": "程序按已采纳的叶节点登记原表观察。",
+        "payload": {"kind": "PHENOMENON", "phenomenon_type": "NUMERIC", "company_id": company,
+                    "fiscal_year": obs["fiscal_year"], "statement": statement, "relevance": ceiling,
+                    "limitations": list(boundary.unknowns), "dependencies": [ref]}}
+    return mutation, boundary
 
 
 def require_leaf_schema(schema):
@@ -225,14 +271,17 @@ def bind_leaf_answers(proof, workset, answers, packet):
                              for k, r in records.items()
                              if r["ref"]["kind"] == "EVIDENCE" and r["payload"]["company_id"] == company
                              and r["lifecycle"] == "CURRENT" and r["validation"] == "MECHANICALLY_VALIDATED"}
-                adopted = [loc for row in result["evidence"] if row["evidence_id"] in declared
-                           for ref in row["used_refs"] for loc in locations.get(ref_key(ref), ())]
+                from finresearch.workflow.analysis.context_fulfillment import accepted_closure
+                used = [ref for row in result["evidence"] if row["evidence_id"] in declared
+                        for ref in row["used_refs"]]
+                adopted = [loc for key in accepted_closure(used, records) for loc in locations.get(key, ())]
                 known = [loc for collection in locations.values() for loc in collection]
                 texts = [screen_source_labels(text, adopted, known) for text in texts]
             if not all(is_qualitative_judgment(text, company, packet["spec"]["scope"]["fiscal_years"])
                        for text in texts):
                 raise ValueError(f"{leaf} 的数值必须来自核验字段，不能在定性结论或限制中另写")
-            missing = any(row["mandatory"] and not row["used_refs"] for row in result["evidence"])
+            missing = any(row["mandatory"] and material[row["evidence_id"]]["state"] != "OTHER_COMPANY"
+                          and not row["used_refs"] for row in result["evidence"])
             if missing:
                 pending.append(leaf)
             if answer["status"] == "ANSWERED" and missing:

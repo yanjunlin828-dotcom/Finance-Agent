@@ -9,7 +9,7 @@ from finresearch.contracts.context_requirements import (
     EVIDENCE_PREPARATION)
 from finresearch.contracts.context_quality_v2 import EvidenceRegistry
 from finresearch.contracts.quality_v1 import AcceptedPlanQuality, PlanProposalQuality, MaterialNeedQuality
-from finresearch.contracts.research_v2 import FinancialScope, FORMULA_UNITS
+from finresearch.contracts.research_v2 import FinancialScope, FORMULA_UNITS, PlanningRequest
 from finresearch.contracts.metrics import stable_sha256
 from finresearch.workflow.evidence.context_evidence import _goal_identity
 
@@ -97,10 +97,22 @@ def compile_planning_needs(spec, proposal, profiles, protocol, *, protocol_text,
     if any(company in additional_companies and template != 'SINGLE_VALUE'
            for (company, _), template in templates.items()):
         raise ValueError('新增发行人当前仅审阅了单一年度指标及出处')
-    if 'SINGLE_VALUE' in templates.values() and (
-            not allow_single_value or not single_value or len(expected) != 1
-            or len(spec.answer_items) != 1 or len(proposal.needs) != 1):
-        raise ValueError('单值模板只用于一项问项和一个登记指标的问项树任务')
+    # Validate the complete cohort of a shared question. An unrelated company's
+    # own question and formulas cannot turn this lookup into a comparison.
+    for item in spec.answer_items:
+        owners = set(item.company_ids)
+        kinds = {templates[c, item.parent_requirement_id] for c in owners}
+        if 'SINGLE_VALUE' not in kinds:
+            continue
+        needs = [n for n in proposal.needs if n.company_id in owners]
+        if (not allow_single_value or kinds != {'SINGLE_VALUE'}
+                or any(other.item_id != item.item_id and owners.intersection(other.company_ids)
+                       for other in spec.answer_items)
+                or not needs or len({n.company_id for n in needs}) != len(needs)
+                or not all(n.kind == 'METRIC' and n.mandatory and tuple(n.answer_item_ids) == (item.item_id,)
+                           for n in needs)
+                or len({(n.metric_id, n.fiscal_year) for n in needs}) != 1):
+            raise ValueError('单值模板只用于一个独立问项中各公司同年度的同一个登记指标')
     if (allow_single_value and len(expected) == len(spec.answer_items) == len(proposal.needs) == 1
             and proposal.needs[0].kind == 'METRIC' and _EXPLICIT_SINGLE_VALUE.search(spec.request.question)
             and not single_value):
@@ -251,6 +263,7 @@ class _ExpansionView:
     scope: FinancialScope
     answer_items: tuple
     answer_requirements: tuple
+    request: PlanningRequest
 
 
 def _expand_reviewed_needs(spec, needs, protocol, templates, material_scope, unmapped_background_parents,
@@ -264,7 +277,7 @@ def _expand_reviewed_needs(spec, needs, protocol, templates, material_scope, unm
                 or tuple(n.local_id for n in needs) != (material_scope.amount_evidence_id,)):
             raise ValueError('Material-only expansion requires the reviewed disclosure templates and amount need')
         spec = _ExpansionView(spec.scope, tuple(i for i in spec.answer_items if i.item_id == leaf.answer_item_id),
-                              tuple(r for r in spec.answer_requirements if r.requirement_id == leaf.parent_requirement_id))
+                              tuple(r for r in spec.answer_requirements if r.requirement_id == leaf.parent_requirement_id), spec.request)
         templates = {key: templates[key]}
     return expand_quality_needs(spec, needs, protocol, parent_templates=templates,
                                 unmapped_background_parents=unmapped_background_parents,
@@ -298,12 +311,12 @@ def compile_execution_plan(plan, proposal, compiled, protocol, *, protocol_text,
     descriptors = tuple(p for p in plan.spec.answer_requirements
         if p.requirement_id in expected_parents)
     view = _ExpansionView(FinancialScope(companies=(company,), fiscal_years=plan.spec.scope.fiscal_years,
-        as_of=plan.spec.scope.as_of), items, descriptors)
+        as_of=plan.spec.scope.as_of), items, descriptors, plan.spec.request)
     if any(n.company_id not in plan.spec.scope.companies for n in proposal.needs):
         raise ValueError('An original need belongs to a company outside the accepted scope')
     originals = [n for n in proposal.needs if n.company_id == company]
-    # Original model needs and their conditions stay independent. Registered C2
-    # calculation needs are separately program-owned inputs to the same allocator.
+    # Preserve every original request. Add a review request only where no
+    # existing calculation covers this item with the required strength.
     extra = []
     compiled_sha = stable_sha256(compiled.model_dump(mode='json'))
     parent_mandatory = {p.requirement_id: p.mandatory for p in plan.spec.answer_requirements}
@@ -311,6 +324,10 @@ def compile_execution_plan(plan, proposal, compiled, protocol, *, protocol_text,
         for slot in item.required_calculation_slots:
             if (slot in parent_rules[item.parent_requirement_id].selected_calculation_slots
                     and (parent_mandatory[item.parent_requirement_id] or not item.mandatory)):
+                continue
+            if any(n.kind == 'CALCULATION' and n.calculation_slot == slot
+                   and item.item_id in n.answer_item_ids and (n.mandatory or not item.mandatory)
+                   for n in originals):
                 continue
             extra.append(MaterialNeedQuality(local_id='review-calc-' + stable_sha256({
                 'compiled': compiled_sha, 'item': item.item_id, 'slot': slot})[:24],

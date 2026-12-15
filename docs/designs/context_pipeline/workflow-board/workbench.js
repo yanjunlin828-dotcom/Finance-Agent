@@ -1,5 +1,48 @@
 'use strict';
 
+// Keep the masthead in place while leaving a board or article. Never delay
+// a request to start or advance the study, or intercept a modified link.
+let pageExit;
+function leaveResearchPage(link) {
+  const main = document.querySelector('main');
+  pageExit?.cancel();
+  if (!main?.animate || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    location.assign(link.href);
+    return;
+  }
+  const fade = pageExit = main.animate([{opacity:1},{opacity:0}], {duration:125,fill:'forwards',easing:'ease-in'});
+  fade.onfinish = () => {
+    if (pageExit === fade && link.isConnected) location.assign(link.href);
+    else fade.cancel();
+  };
+}
+function cancelPageExit() {
+  pageExit?.cancel();
+  pageExit = null;
+}
+window.addEventListener('pagehide',cancelPageExit);
+document.addEventListener('pointerdown',cancelPageExit);
+document.addEventListener('keydown',cancelPageExit);
+document.addEventListener('click', event => {
+  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest('a#open-report,a#return-board,a.node-link[href^="/research?"],a.brand[href="/research"]');
+  if (!link || link.target || link.hasAttribute('download')) return;
+  event.preventDefault();
+  leaveResearchPage(link);
+});
+
+// Start only once the destination data exists. Cross-document transitions can
+// end on the loading state, before the authenticated report has arrived.
+function presentResearchView(update) {
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) {
+    return update();
+  }
+  document.documentElement.classList.add('native-arrival');
+  const transition = document.startViewTransition(update);
+  transition.ready.catch(() => {}); // A second navigation can skip the visual effect.
+  return transition.updateCallbackDone;
+}
+
 function workbenchRequester() {
   const query = new URLSearchParams(location.hash.slice(1));
   const launchToken = query.get('token');
@@ -25,6 +68,14 @@ function workbenchRequester() {
         SUBSCRIPTION_NOT_ENABLED: '本次启动尚未启用订阅渠道。',
         SUBSCRIPTION_PRESET_CHANGED: '订阅模型设置已变更，请重新打开工作台并确认。',
         FRESH_SUBSCRIPTION_AUTHORIZATION_REQUIRED: '请确认本次订阅授权。',
+        ACCOUNT_NOT_SIGNED_IN: '请先运行 agent.py workbench --login-subscription 登录本机订阅。',
+        ACCOUNT_HTTP_FAILED_NO_AUTOMATIC_RETRY: '无法确认订阅登录状态。请检查网络并运行 agent.py workbench --login-subscription 重新登录，再回到此任务。',
+        REFRESH_OUTCOME_UNKNOWN_SIGN_IN_REQUIRED: '订阅登录状态需要重新确认，请运行 agent.py workbench --login-subscription 登录原账号后再读取此任务。',
+        RESEARCH_RUNTIME_CHANGED: '任务使用旧版研究流程，原有资料已保留。如需重新研究，请新建任务。',
+        RUN_MODELS_COMMAND_FIRST: '请先用 --login-subscription 登录并更新可用模型。',
+        FRESH_CANDIDATE_SUBSCRIPTION_AUTHORIZATION_REQUIRED: '本次授权与任务信息不一致，请重新确认。',
+        STALE_SUBSCRIPTION_REQUEST: '待办已变化，本次没有重发。请重新读取。',
+        SUBSCRIPTION_SCOPE_YEARS_REQUIRED: '目前按 2023 和 2024 两个财年核验，可在问题中指定其中一年。',
         NO_SAVED_SUBSCRIPTION_RECEIPT: '这项任务没有可恢复的完整回执。',
         NO_INTERRUPTED_SUBSCRIPTION_JOB: '这项订阅任务当前不需要恢复。',
         REPORT_NOT_PUBLISHED: '这次研究没有可供阅读的发布归档。',

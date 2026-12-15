@@ -46,6 +46,8 @@ def request_body(config, pending):
     body = {'model': config.model, 'instructions': messages[0]['content'],
         'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': messages[1]['content']}]}],
         'store': False, 'stream': True, 'reasoning': {'effort': config.reasoning_effort}}
+    if config.service_tier is not None:
+        body['service_tier'] = config.service_tier
     wire = encoded(body).encode('utf8')
     if len(wire) > config.maximum_wire_utf8_bytes:
         raise IntegrationError('FULL_API_REQUEST_EXCEEDS_BYTE_LIMIT_NO_TRUNCATION')

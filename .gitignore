@@ -1,6 +1,7 @@
 /storage/
 /runs/
 /indexes/
+/output/playwright/
 .venv/
 __pycache__/
 .pytest_cache/

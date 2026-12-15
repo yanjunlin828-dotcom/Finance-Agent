@@ -3,9 +3,10 @@ import hashlib
 
 from finresearch.contracts.metrics import stable_sha256
 from finresearch.storage.research_store_v2 import encoded
+from finresearch.storage.session_store import UnsafeResume
 from finresearch.workflow.evidence.context_adoption import closure
 from finresearch.workflow.evidence.context_evidence import (
-    _cells, _covered, _registry, _slice, covers, records_by_ref, ref_key, reviewed_source_cells)
+    _cells, _covered, _registry, _required, _slice, records_by_ref, ref_key, reviewed_source_cells)
 
 COMPLETION = 'PROGRAM_COMPANY_ITEM_COMPLETION'
 PROGRAM_ROOTS = 'PROGRAM_FROM_ADOPTED_ROOTS'
@@ -13,28 +14,48 @@ PROGRAM_SCHEMA_KEY = 'x-program-company-roots'
 
 
 def can_program_company(packet, focus, registry):
-    """Select only the reviewed, same-report disclosure handoff."""
-    if (len(packet.spec.scope.companies) != 1 or packet.research_needs or packet.relations
-            or 'children' in focus['input'] or not focus.get('other_item_roots')
+    """Only adopt confirmed roots in this company's own current packet."""
+    read = packet.planning_leaf_workset.get('node_read')
+    if (packet.relations or 'other_item_roots' not in focus or not read and packet.research_needs
             or any(r.ref.kind in {'PHENOMENON', 'JUDGMENT', 'GAP'} for r in packet.records)):
         return False
+    own = [r for r in registry.requirements if r.company_id == packet.company_id]
+    if (read and (len(packet.research_needs) != 1
+                  or not (read.get('protocol_item') or read.get('no_new_evidence')))):
+        return False
+    if (own and all(r.authority == 'PROTOCOL' and r.confirmed for r in own)
+            and all(f.scope_kind in {'FACT', 'TABLE_CONTEXT'} for r in own for f in r.facets)):
+        children = [r['summary'] for r in focus['other_item_roots']] + list(focus['input'].get('children', ()))
+        if all(r['status'] in ('ANSWERED', 'LIMITED') for r in children):
+            return True
     parents = packet.spec.answer_requirements
-    if len(parents) != 1 or parents[0].kind != 'DISCLOSURE_CONTEXT':
+    if read:
         return False
-    roots = [row['summary'] for row in focus['other_item_roots']]
-    if any(root['status'] not in {'ANSWERED', 'LIMITED'} or not root.get('source_ranges') for root in roots):
+    elif len(parents) != 1 or parents[0].kind != 'DISCLOSURE_CONTEXT':
+        # Separate disclosure questions can share the same company handoff.
+        # An unresolved amount contributes a boundary, never a numeric finding.
+        rows = [row for leaf in packet.planning_leaf_workset['leaf_evidence'].values() for row in leaf]
+        if (not rows or any(row['kind'] != 'TEXT_EVIDENCE' and row['state'] != 'AWAITING_C2' for row in rows)
+                or any(r.authority != 'PROTOCOL' or not r.confirmed or r.required_calculation_slots
+                       for r in registry.requirements)):
+            return False
+    roots = [row['summary'] for row in focus['other_item_roots']] + list(focus['input'].get('children', ()))
+    if any(root['status'] not in {'ANSWERED', 'LIMITED'} or not root.get('source_ranges')
+           and not (root['status'] == 'LIMITED' and not root['evidence_refs'] and root['limitations'])
+           for root in roots):
         return False
-    evidence = [row for row in focus['input']['evidence'] if row['state'] == 'DELIVERED']
-    if not any(row.get('required_ranges') for row in evidence):
+    evidence = [row for row in focus['input'].get('evidence', ()) if row['state'] == 'DELIVERED']
+    if not (focus['input'].get('children') or focus['input'].get('unanswered')
+            or any(row.get('required_ranges') for row in evidence)):
         return False
     facets = [facet for r in registry.requirements for facet in r.facets]
     if not facets or any(f.scope_kind not in {'FACT', 'TABLE_CONTEXT'} for f in facets):
         return False
     documents = {(r.document_id, r.document_sha256, r.snapshot_id)
                  for facet in facets for alternative in facet.alternatives for r in alternative}
-    used = [source for root in roots for source in root['source_ranges']]
+    used = [source for root in roots for source in root.get('source_ranges', ())]
     used.extend(source for row in evidence for source in row.get('required_ranges', ()))
-    return bool(len(documents) == 1 and all(
+    return bool(used and len(documents) == 1 and all(
         (r['document_id'], r['document_sha256'], r['snapshot_id']) in documents for r in used))
 
 
@@ -208,15 +229,26 @@ def _complete_roots(identity, context, raw, data, *, diagnostics, verified_root,
     allowed = projection['manifest']
     delivered = set(map(ref_key, allowed['record_refs']))
     records = {key: row['payload'] for key, row in records_by_ref(packet).items()}
-    requirements = {v['item_id']: v for v in context['registry']['requirements'] if v['company_id'] == company}
+    from finresearch.workflow.evidence.context_evidence import node_read_registry
+    registry = node_read_registry(packet, context['registry'])
     local_read = 'node_read' in workset
-    lookup = _registry(context['registry'], packet=packet) if replace_node or local_read or program else None
+    # An omitted sibling can be registered under an excerpt and delivered under
+    # a page record. Use the same reviewed catalog as a program-only handoff.
+    catalog = projection['payload'].get('fact_catalog')
+    reviewed_roots = replace_node or program or bool(focus.get('program_company_roots') and catalog)
+    lookup = _registry(registry, packet=packet) if reviewed_roots or local_read else None
+    if hasattr(registry, 'model_dump'):
+        registry = registry.model_dump(mode='json')
+    requirements = {v['item_id']: v for v in registry['requirements'] if v['company_id'] == company}
     limitations = {}
     bindings = {}
     limited_facets = {}
+    unbound_items = {}
+    observations = {}
     rebuilt_findings = set()
     local_anchors = {}
-    share_anchors = local_read or program
+    # A shared observation/calculation has one ledger entry, with separate item boundaries.
+    share_anchors = local_read or program or focus.get('program_company_roots')
     if share_anchors:
         for mutation in decision['proposal']['mutations']:
             payload = mutation.get('payload') or {}
@@ -267,13 +299,13 @@ def _complete_roots(identity, context, raw, data, *, diagnostics, verified_root,
         selected = set(map(ref_key, summary['evidence_refs']))
         # A covered supplemental excerpt may use another locator ID for the
         # same reviewed PDF cells. Match those cells for the owning item only.
-        reviewed_ranges = replace_node or program or (local_read and item == current)
-        catalog = projection['payload'].get('fact_catalog') if reviewed_ranges else None
+        reviewed_ranges = reviewed_roots or (local_read and item == current)
         item_key = company + ':' + item
-        facets_by_id = catalog['items'][item_key]['facets'] if catalog else None
+        facets_by_id = catalog['items'][item_key]['facets'] if reviewed_ranges and catalog else None
         reviewed = reviewed_source_cells(packet, req, lookup,
             active_facets=projection['activated'].get(item_key, ())) if reviewed_ranges else None
         unadopted = {}
+        adopted_cells = {}
         for ref in summary['evidence_refs']:
             key = ref_key(ref)
             if key not in delivered:
@@ -284,11 +316,18 @@ def _complete_roots(identity, context, raw, data, *, diagnostics, verified_root,
                         'DETERMINISTIC_CALCULATION',
                         {'attributed_speaker': 'NOT_APPLICABLE', 'fact_type': 'REGISTERED_CALCULATION'})
         for handle, region in allowed['source_slice_ranges'].items():
+            if (program and not local_read and any(
+                    _within(larger, region) and region != larger
+                    and any(_within(old, larger) for old in summary.get('source_ranges', ()))
+                    for larger in allowed['source_slice_ranges'].values())):
+                continue
             if (ref_key(region['source_ref']) not in selected
                     or not any(_within(old, region) for old in summary.get('source_ranges', ()))):
                 continue
-            if reviewed is not None and not _covered(_cells(_slice(packet, region)), reviewed):
-                continue
+            if reviewed is not None:
+                cells = _cells(_slice(packet, region))
+                if not _covered(cells, reviewed):
+                    continue
             if facets_by_id is not None:
                 # The frozen catalog links equivalent excerpts by source identity,
                 # physical coordinates and exact text, not by a guessed page.
@@ -300,36 +339,56 @@ def _complete_roots(identity, context, raw, data, *, diagnostics, verified_root,
                           and any(_within(region, src) for group in f['alternatives'] for src in group)]
             if not facets:
                 continue
+            if reviewed is not None:
+                for ident in facets:
+                    adopted_cells.setdefault(ident, {}).update(cells)
             source = projection['payload']['source_slices'][handle]
             finding({'source_slice_id': handle}, source['fiscal_year'], '本问保留该已采用披露范围。',
                     'DISCLOSURE', {'attributed_speaker': source['issuer'], 'fact_type': 'UNCLASSIFIED'}, facets)
 
-        if summary['status'] == 'LIMITED' and findings:
-            origins = summary.get('source_ranges', ())
+        status = summary['status']
+        if program and summary.get('observations'):
+            observations[item] = summary['observations']
+        if findings and (reviewed_ranges or status == 'LIMITED'):
+            active = projection['activated'].get(item_key, ())
             for facet in req['facets']:
-                if not facet['alternatives'] or (facet['scope_kind'] != 'FACT' and not reviewed_ranges):
+                ident = facet['facet_id']
+                if not facet['mandatory'] and ident not in active:
                     continue
                 if reviewed_ranges:
-                    covered = any(covers(packet, group, origins, registry=context['registry'])
+                    # Only text that made it into this item's findings counts.
+                    actual = adopted_cells.get(ident, {})
+                    covered = any(_covered(_required(packet, group, lookup), actual)
                                   for group in facet['alternatives'])
-                else:
+                elif facet['scope_kind'] == 'FACT' and facet['alternatives']:
+                    origins = summary.get('source_ranges', ())
                     covered = any(all(any(_within(used, source) for used in origins) for source in group)
                                   for group in facet['alternatives'])
-                if covered:
+                else:
                     continue
-                ident = facet['facet_id']
-                unadopted[ident] = f'本问的根证明未采用资料项（{ident}），相关结论仍待核实。'
-        if existing is not None and not findings:
+                if not covered:
+                    unadopted[ident] = f"尚未核实{facet['description']}，相关判断暂时保留。"
+        if unadopted and status == 'ANSWERED':
+            status = 'LIMITED'
+            explanation = '仅保留可对应到原文的部分。' + ' '.join(unadopted.values())
+        if not findings and item not in observations and summary['evidence_refs']:
+            # The node proof is immutable. A missing company-level anchor may
+            # narrow this item, but its unsupported prose must never reach writing.
+            status = 'LIMITED'
+            explanation = '未能将本问的依据与已核实的原文或计算逐项对应，暂不能据此得出结论。'
+            unbound_items[item] = explanation
+            boundaries = [explanation]
+        elif existing is not None and not findings:
             continue
         qualifiers = [] if existing is None else list(existing['limitation_requirements'])
-        reason = 'MISSING_EVIDENCE' if summary['status'] == 'LIMITED' and not findings else 'SOURCE_BOUNDARY'
+        reason = 'MISSING_EVIDENCE' if status == 'LIMITED' and not findings else 'SOURCE_BOUNDARY'
         qualifiers.extend(dict(reason_code=reason, detail=text, refs=[]) for text in boundaries
                           if text not in {q['detail'] for q in qualifiers})
         qualifiers.extend(dict(reason_code='MISSING_EVIDENCE', detail=text, refs=[])
                           for text in unadopted.values()
                           if not any(q['detail'] == text and q['reason_code'] == 'MISSING_EVIDENCE'
                                      for q in qualifiers))
-        values = dict(company_id=company, item_id=item, status=summary['status'],
+        values = dict(company_id=company, item_id=item, status=status,
             finding_refs=[v['finding_ref'] for v in findings], finding_reviews=findings,
             gap_refs=[], explanation=explanation, limitation_requirements=qualifiers)
         if existing is None:
@@ -342,19 +401,68 @@ def _complete_roots(identity, context, raw, data, *, diagnostics, verified_root,
         bindings[item] = {'node_id': summary['node_id'], 'summary_sha256': stable_sha256(summary),
                           'validation_sha256': others[item]['validation_sha256'] if item in others else None}
     filled = sorted(bindings.keys() & set(empty))
-    if verified_root is not None and not decision['proposal']['mutations']:
+    if verified_root is not None and not decision['proposal']['mutations'] and not observations:
         return raw, None
     if not (missing or filled):
         return raw, None
     trace = dict(kind=COMPLETION, missing_item_ids=missing, roots=bindings, limitations=limitations,
                  limited_facets=limited_facets, raw_response_sha256=hashlib.sha256(raw.encode('utf-8')).hexdigest())
+    if unbound_items:
+        trace['unbound_items'] = unbound_items
     if filled:
         trace['empty_item_ids'] = filled
     if program:
         trace['production'] = PROGRAM_ROOTS
+        # A rejected final answer can also become an evidence-free limit
+        # after delivery. Replay its saved proof at the writing boundary.
+        if (verified_root.get('limitation_reason') and not verified_root['summary']['evidence_refs']
+                and not focus['input'].get('unanswered')):
+            trace['recovery'] = 'UNSOURCED_NODE_LIMITED_FROM_ADOPTED_ROOTS'
+        if observations:
+            trace['observations'] = observations
+        for need in packet.get('research_needs', ()):
+            # A search hit alone cannot promote a company explanation to a verified cause.
+            used = [u['finding_ref'] for u in decision['evidence_uses']
+                    if u['item_id'] in need['answer_item_ids']
+                    and any(f.startswith('read-') for f in u['facet_ids'])]
+            detail = ('已核对补查原文，仅作披露对照。' if used else '未取得可采纳的补查原文。')
+            decision['need_evaluations'].append(dict(need_id=need['local_id'], status='LIMITED',
+                finding_refs=used, explanation=detail, limitations=[detail],
+                effect_summary='判断仅限各项披露所能支持的范围。',
+                **({} if used else {'not_used_reason': detail})))
     elif verified_root is not None:
         trace['recovery'] = ('REJECTED_NODE_TEXT_REBUILT_FROM_ADOPTED_ROOTS'
                              if replace_node and verified_root['summary']['evidence_refs'] else
                              'UNSOURCED_NODE_LIMITED_FROM_ADOPTED_ROOTS' if replace_node else
                              'REJECTED_COMPANY_ADOPTION_REBUILT_FROM_ROOTS')
     return encoded(data), trace
+
+
+def adopted_observations(context, completion):
+    """Rebind only cells selected in a closed, validated child of this very item."""
+    from finresearch.workflow.analysis.leaf_answers import observation_finding
+
+    packet = context['canonical_packet']
+    workset = packet['planning_leaf_workset']
+    checks = [*packet['material_results'], *workset['node_scope'].get('carried_metric_checks', ())]
+    result = []
+    seen = set()
+    for item, cells in completion.get('observations', {}).items():
+        for cell in cells:
+            ref = cell['ref']
+            key = item, ref_key(ref)
+            if key in seen:
+                continue
+            rows = [r for r in workset['leaf_evidence'].get(cell['leaf_id'], ())
+                    if r['company_id'] == packet['company_id'] and ref in r['refs']
+                    and r['evidence_id'] == cell['evidence_id'] and r['kind'] == 'METRIC']
+            receipts = [r for r in checks if r['status'] == 'FOUND' and r['refs'] == [ref]
+                        and len(rows) == 1 and r['actual_need']['local_id'] in rows[0]['need_ids']
+                        and item in r['actual_need']['answer_item_ids']
+                        and (r.get('source_verification') or {}).get('kind') in ('MAPPED_METRIC', 'STATEMENT_FIELD')]
+            if len(receipts) != 1:
+                raise UnsafeResume('Adopted metric differs from the verified item or field')
+            result.append(observation_finding(context, packet['company_id'], item, cell['leaf_id'],
+                cell['evidence_id'], ref, receipts[0], completion['limitations'][item]))
+            seen.add(key)
+    return result

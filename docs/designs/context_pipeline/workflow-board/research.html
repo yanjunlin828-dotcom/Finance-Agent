@@ -8,47 +8,117 @@
   <link rel="icon" href="/demo-mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo.css">
   <link rel="stylesheet" href="/research.css">
+  <link rel="stylesheet" href="/research-map.css">
+  <link rel="stylesheet" href="/source-page.css">
   <script defer src="/workbench.js"></script>
+  <script defer src="/source-page.js"></script>
   <script defer src="/research-tree.js"></script>
+  <script defer src="/research-map.js"></script>
+  <script defer src="/research-start.js"></script>
   <script defer src="/research.js"></script>
 </head>
 <body class="research-page">
+  <svg class="symbol-set" aria-hidden="true"><defs><symbol id="i-tree" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="5" rx="1.3"/><path d="M12 8v4M5 16v-4h14v4M12 12v4"/><rect x="2" y="16" width="6" height="5" rx="1.4"/><rect x="16" y="16" width="6" height="5" rx="1.4"/><rect x="9" y="16" width="6" height="5" rx="1.4"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-tick" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+    <symbol id="i-gap" viewBox="0 0 24 24"><path d="M11 4q1-2 2 0l9 15q1 2-1 2H3q-2 0-1-2zM12 10v4m0 3v.2"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+    <symbol id="i-paper" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></symbol>
+    <symbol id="i-glass" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m6-6-6 6 6 6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M8 5h11v11M19 5 5 19"/></symbol>
+    <symbol id="i-follow" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M6.5 9h5M6.5 13h3"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4m0 8v4h-4M4 16v4h4"/><rect x="8" y="9" width="8" height="6" rx="1"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><path d="M6 12h2q3 0 3-3V8q0-3 3-3h3M8 12q3 0 3 3v1q0 3 3 3h3M8 12h9"/><circle cx="4" cy="12" r="1.7"/><circle cx="19" cy="5" r="1.7"/><circle cx="19" cy="12" r="1.7"/><circle cx="19" cy="19" r="1.7"/></symbol>
+    </defs></svg>
   <header class="mast"><div class="mast-inner">
     <a class="mast-brand" href="/research" aria-label="FinResearch 研究白板"><img src="/demo-mark.svg" alt="" width="28" height="28">FinResearch</a>
     <span class="mast-rule" aria-hidden="true"></span><span class="mast-title">研究白板</span>
-    <nav class="mast-end" aria-label="工作台"><a href="/">研究归档</a><a href="/demo">案例演示</a></nav>
-  </div></header>
-  <main class="folio">
     <div class="run-tools">
-      <label for="archive-picker">运行记录</label><select id="archive-picker" disabled><option value="">选择已有任务</option></select>
+      <button type="button" id="archive-picker" class="quiet" aria-haspopup="dialog" disabled>研究历史</button>
       <button class="quiet" id="new-task" type="button" disabled>新建研究</button>
     </div>
+    <nav class="mast-end" aria-label="工作台">
+      <button type="button" class="map-only" id="open-inspector" aria-label="研究进程" aria-expanded="false" aria-controls="inspector"><svg aria-hidden="true"><use href="#i-panel"/></svg>研究进程</button>
+    </nav>
+  </div></header>
+  <dialog id="history-dialog" aria-labelledby="history-title">
+    <div class="history-head"><h2 id="history-title">最近研究</h2><form method="dialog"><button aria-label="关闭历史" autofocus>×</button></form></div>
+    <div id="history-items"></div>
+    <button type="button" id="history-all">全部归档</button>
+  </dialog>
+  <main class="folio">
     <p id="notice" class="notice-line" role="status" aria-live="polite">正在连接本机研究服务…</p>
     <button class="quiet" type="button" id="retry" hidden>重新读取</button>
     <section id="compose" hidden aria-labelledby="compose-title">
-      <div class="section-label">研究委托</div>
-      <h1 id="compose-title">提出研究问题</h1>
-      <form id="create-task" class="opening">
-        <div class="form-primary">
-          <label for="question-text">原始问题</label>
-          <textarea id="question-text" rows="4" minlength="2" maxlength="4000" required placeholder="例如，北方华创 2024 年合并营业收入较 2023 年增长多少？"></textarea>
-          <label for="mode">运行方式</label>
-          <select id="mode"><option value="exchange">本地直查或手动提交回包</option><option value="example">使用已保存的规划示例</option></select>
-          <p id="mode-hint" class="hint"></p>
-          <label id="subscription-grant" hidden><input type="checkbox" id="confirm-subscription"> 我确认本次任务、订阅额度和上述限额</label>
-        </div>
-        <div class="form-scope">
-          <fieldset><legend>研究公司</legend><div class="options" id="companies"></div></fieldset>
-          <fieldset><legend>财务年度</legend><div class="options" id="years"></div></fieldset>
-          <label for="source-mode">取材范围</label>
-          <select id="source-mode"><option value="local">本地资料</option><option value="public">本地优先，缺项查已登记的公开来源</option></select>
-          <p class="hint">研究截止日 <time id="cutoff"></time></p>
-          <button type="submit" class="primary" id="create-button">创建研究任务 <span aria-hidden="true">→</span></button>
+      <div class="paper-grid" aria-hidden="true"><canvas id="paper-dots" width="0" height="0"></canvas></div>
+      <div class="question-lead">
+        <h1 id="compose-title">你想研究什么？</h1>
+        <p>沿着问题树看推导，点开引用查原文。</p>
+      </div>
+      <form id="create-task">
+        <label class="sr-only" for="question-text">研究问题</label>
+        <textarea id="question-text" rows="3" minlength="2" maxlength="4000" required
+          placeholder="写下你想弄清楚的金融问题…" aria-describedby="coverage question-notice"></textarea>
+        <div class="ask-bar">
+          <details class="ask-details" id="library">
+            <summary>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h4v16H4zM11 4v16m3-15 4-1 4 15-4 1z"/></svg>
+              <span id="library-label">资料库</span>
+              <svg class="chevron" aria-hidden="true" viewBox="0 0 20 20"><path d="m5 8 5 5 5-5"/></svg>
+            </summary>
+            <div class="scope-note">
+              <strong>已登记年报</strong>
+              <ul id="library-list"></ul>
+              <p id="library-note"></p>
+              <label><input type="checkbox" id="local-only">仅用本地资料</label>
+              <div id="materials-panel" hidden>
+                <label for="study-files">为本题添加表格或文本</label>
+                <input id="study-files" type="file" multiple accept=".csv,.tsv,.txt,.md">
+                <p>UTF-8 编码的 CSV、TSV、TXT、MD，最多 6 个，共 256 KB。</p>
+                <div id="material-dates"></div>
+                <div id="file-grant" hidden>
+                  <p>可填写各文件的发布日期。研究历史时点时需要日期。</p>
+                  <label><input id="share-files" type="checkbox">允许在本机保存这些文件，向订阅模型发送文件名和相关片段</label>
+                  <button type="button" id="clear-files">清除文件</button>
+                </div>
+              </div>
+            </div>
+          </details>
+          <span id="coverage" aria-live="polite"></span>
+          <details class="ask-details" id="plan-info">
+            <summary>ChatGPT 订阅<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.6"/></svg></summary>
+            <div class="scope-note">
+              <strong>点击“开始研究”即授权本题</strong>
+              <p id="grant-hint"></p>
+            </div>
+          </details>
+          <button type="submit" class="primary" id="create-button" disabled>
+            <span>开始研究</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16M13 5l7 7-7 7"/></svg>
+          </button>
         </div>
       </form>
+      <p id="question-notice" role="status" aria-live="polite"></p>
+      <section class="inspiration" aria-labelledby="prompt-title">
+        <div class="prompt-head">
+          <h2 id="prompt-title">试试这样问</h2>
+          <button type="button" id="change-prompts">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 14-4l2 2m0-5v5h-5M20 13a8 8 0 0 1-14 4l-2-2m0 5v-5h5"/></svg>换一组
+          </button>
+        </div>
+        <div id="question-prompts"></div>
+      </section>
     </section>
     <section id="run-board" hidden aria-labelledby="tree-title">
       <div class="session-bar">
+        <span id="live-phase" class="map-only" role="status"></span>
+        <button type="button" class="map-only quiet" id="pause-run" hidden>停止连续推进</button>
+        <button type="button" class="map-only primary" id="task-toggle" aria-expanded="false" aria-controls="task-action">处理待办</button>
         <span class="section-label" id="run-kind"></span><p class="meta" id="run-meta"></p>
         <div id="report-state" role="status" hidden></div>
       </div>
@@ -58,14 +128,29 @@
             <h2 id="tree-title">问题树</h2>
             <div class="inspector-tools"><span id="tree-count" class="meta"></span><span id="board-phase" class="phase"></span></div>
           </div>
-          <div id="tree-scroll"><div id="tree-content"></div></div>
+          <div class="map-only map-toolbar">
+            <div class="map-modes" aria-label="展开范围" role="group">
+              <button type="button" data-mode="brief">只看主干</button>
+              <button type="button" data-mode="current">当前推导</button>
+              <button type="button" data-mode="all">全部展开</button>
+            </div>
+            <div class="map-zoom" aria-label="缩放画布" role="group">
+              <button type="button" data-zoom="less" aria-label="缩小"><svg aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <button type="button" data-zoom="reset" title="恢复原尺寸">100%</button>
+              <button type="button" data-zoom="more" aria-label="放大"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <button type="button" data-zoom="fit" aria-label="切换全图"><svg aria-hidden="true"><use href="#i-fit"/></svg><span>全图</span></button>
+            </div>
+          </div>
+          <div id="tree-scroll" tabindex="0" aria-label="问题树，滚动或拖动空白处浏览"><div id="tree-content"></div></div>
+          <button type="button" class="map-only" id="locate-node" hidden><svg aria-hidden="true"><use href="#i-follow"/></svg>回到当前节点</button>
         </section>
+        <button type="button" id="mobile-progress" aria-expanded="false" aria-controls="inspector"></button>
         <section id="inspector" class="proof-panel" aria-labelledby="proof-title" tabindex="-1">
           <div class="panel-cap">
-            <h2 id="proof-title">运行记录</h2>
-            <div class="inspector-tools"><span id="proof-count" class="meta"></span><button type="button" id="follow">暂停跟随</button></div>
+            <h2 id="proof-title">研究进程</h2>
+            <div class="inspector-tools"><span id="proof-count" class="meta"></span><button type="button" id="follow">暂停跟随</button><button type="button" class="map-only" id="close-inspector" aria-label="关闭进程"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
           </div>
-          <div id="detail"><div id="proof-content"></div></div>
+          <div id="detail"><div id="proof-content"></div><div class="map-only" id="map-timeline"></div></div>
         </section>
       </div>
       <div id="task-action" class="action-sheet" hidden></div>

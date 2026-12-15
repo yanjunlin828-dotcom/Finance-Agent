@@ -2,6 +2,7 @@
 from datetime import datetime
 import json
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 
 from finresearch.contracts.context_quality_v2 import BatchPolicy
@@ -14,7 +15,7 @@ from finresearch.storage.local_paths import io_path
 
 def read_batch(path):
     path = io_path(path).resolve(strict=True)
-    with sqlite3.connect(readonly_uri(path), uri=True) as conn:
+    with closing(sqlite3.connect(readonly_uri(path), uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')
@@ -82,7 +83,7 @@ def project_batch_calls(tables):
 
 def read_diagnostics(directory):
     directory = io_path(directory).resolve(strict=True)
-    with sqlite3.connect(readonly_uri(directory / 'session.sqlite'), uri=True) as conn:
+    with closing(sqlite3.connect(readonly_uri(directory / 'session.sqlite'), uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')

@@ -4,7 +4,7 @@ Canonical q1 financial/graph types are reused, not a q2 execution dispatcher.
 The separate envelope tag and packet interpretation bind the new wire.
 """
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, model_validator
 from .research_v2 import V2Model, VersionRef, Identifier, Digest, Company
 from .context_quality_v2 import ProjectionIdentity, EvidenceUse, SourceRange
 from .quality_v1 import AcceptedAnalysisEnvelope
@@ -76,7 +76,14 @@ class ObservationFindingBoundary(FindingBoundary):
     evidence_id: Identifier
     observation_ref: VersionRef
     number_source: NumericSourceAttribution
-    row_range: SourceRange
+    row_range: SourceRange | None = Field(default=None, exclude_if=lambda value: value is None)
+    statement_ref: VersionRef | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode='after')
+    def one_verified_origin(self):
+        if (self.row_range is None) == (self.statement_ref is None):
+            raise ValueError('已核金额须且只能绑定一处原表行或结构化报表字段')
+        return self
 
 
 def parse_finding_boundary(value):

@@ -146,8 +146,9 @@ function archiveLinks(r){
  const sorted=[...r.links].sort((a,b)=>Number(b[0]==='阅读完整报告')-Number(a[0]==='阅读完整报告'));
  for(const [name,url] of sorted){
    const link=el('a',name+' ↗',name==='阅读完整报告'?'report-link':undefined);
-   if(workbench&&name==='阅读完整报告'){
-     link.textContent='阅读完整报告';
+   if(workbench&&(name==='阅读完整报告'||url==='/reports/'+run)){
+     link.className='report-link';
+     link.textContent=name;
      link.href='/reports/'+encodeURIComponent(run);
      group.append(link);continue;
    }

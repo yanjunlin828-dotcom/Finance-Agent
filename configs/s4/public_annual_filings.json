@@ -1,0 +1,159 @@
+{
+  "corpus_snapshot_id": "public-annual-filings-v1",
+  "status": "READY",
+  "documents": [],
+  "reviewed_remote": [
+    {
+      "status": "REVIEWED_REMOTE",
+      "manifest": {
+        "document_id": "cninfo-688082-2024-ar-1222651596",
+        "snapshot_id": "acm-shanghai-2024-v1",
+        "company_id": "acm-shanghai",
+        "ts_code": "688082.SH",
+        "title": "盛美半导体设备（上海）股份有限公司2024年年度报告",
+        "document_type": "ANNUAL_REPORT_FULL",
+        "reporting_period": "2024",
+        "published_on": "2025-02-27",
+        "time_precision": "DATE",
+        "date_status": "CNINFO_PDF_DATE",
+        "date_evidence_ref": "https://static.cninfo.com.cn/finalpage/2025-02-27/1222651596.PDF",
+        "landing_url": "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=688082&announcementId=1222651596",
+        "source_url": "https://static.cninfo.com.cn/finalpage/2025-02-27/1222651596.PDF",
+        "retrieved_at": "2026-12-12T14:51:46.320514+00:00",
+        "local_path": "storage/public_filings/cninfo-688082-2024-ar-1222651596/source.pdf",
+        "sha256": "6db89e438ac1c4affd979133df492e66262a74c6034c2b24be8355793823b2c4",
+        "size_bytes": 4861350,
+        "page_count": 252,
+        "version_status": "CNINFO_2024_FULL_REPORT",
+        "supersedes_id": null,
+        "correction_search_status": "NOT_SEARCHED",
+        "usage_status": "LOCAL_RESEARCH",
+        "extraction_status": "KEY_PAGES_CHECKED",
+        "parser_version": "pdfplumber 0.11.10"
+      },
+      "snapshot": {
+        "snapshot_id": "s3-acm-shanghai-2024-v1-6db89e438ac1-pdfplumber-0.11.10",
+        "document_id": "cninfo-688082-2024-ar-1222651596",
+        "page_count": 252,
+        "pages_path": "storage/public_filings/cninfo-688082-2024-ar-1222651596/s3-acm-shanghai-2024-v1-6db89e438ac1-pdfplumber-0.11.10/pages.jsonl",
+        "snapshot_manifest_path": "storage/public_filings/cninfo-688082-2024-ar-1222651596/s3-acm-shanghai-2024-v1-6db89e438ac1-pdfplumber-0.11.10/snapshot.json",
+        "pages_sha256": "7d20affd7fcef00e0b77078d7a668d6643adc062a1150cd995fae4f44c9300ae"
+      },
+      "content_checks": [
+        {
+          "pdf_page": 130,
+          "excerpts": [
+            "合并利润表",
+            "单位:元",
+            "2024年度 2023年度",
+            "其中:营业收入"
+          ]
+        },
+        {
+          "pdf_page": 134,
+          "excerpts": [
+            "合并现金流量表",
+            "单位:元",
+            "2024年度 2023年度",
+            "经营活动产生的现金流量净"
+          ]
+        }
+      ]
+    },
+    {
+      "status": "REVIEWED_REMOTE",
+      "manifest": {
+        "document_id": "cninfo-002371-2024-ar-1223309278",
+        "snapshot_id": "naura-2024-v1",
+        "company_id": "naura",
+        "ts_code": "002371.SZ",
+        "title": "北方华创科技集团股份有限公司2024年年度报告",
+        "document_type": "ANNUAL_REPORT_FULL",
+        "reporting_period": "2024",
+        "published_on": "2025-04-26",
+        "time_precision": "DATE",
+        "date_status": "CNINFO_PDF_DATE",
+        "date_evidence_ref": "https://static.cninfo.com.cn/finalpage/2025-04-26/1223309278.PDF",
+        "landing_url": "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=002371&announcementId=1223309278",
+        "source_url": "https://static.cninfo.com.cn/finalpage/2025-04-26/1223309278.PDF",
+        "retrieved_at": "2026-12-12T09:13:29.806939+00:00",
+        "local_path": "storage/public_filings/cninfo-002371-2024-ar-1223309278/source.pdf",
+        "sha256": "70168364fd518323effa2d11ff337a172783e3597ed6f896353ca62ea3f75cfe",
+        "size_bytes": 2000936,
+        "page_count": 190,
+        "version_status": "CNINFO_2024_FULL_REPORT",
+        "supersedes_id": null,
+        "correction_search_status": "NOT_SEARCHED",
+        "usage_status": "LOCAL_RESEARCH",
+        "extraction_status": "KEY_PAGES_CHECKED",
+        "parser_version": "pdfplumber 0.11.10"
+      },
+      "snapshot": {
+        "document_id": "cninfo-002371-2024-ar-1223309278",
+        "snapshot_id": "s3-naura-2024-v1-70168364fd51-pdfplumber-0.11.10",
+        "page_count": 190,
+        "pages_sha256": "b16541f75d270a3c7a9017087151e7a012563ce143cdcb7c4885dec3dd8142a0",
+        "pages_path": "storage/public_filings/cninfo-002371-2024-ar-1223309278/s3-naura-2024-v1-70168364fd51-pdfplumber-0.11.10/pages.jsonl",
+        "snapshot_manifest_path": "storage/public_filings/cninfo-002371-2024-ar-1223309278/s3-naura-2024-v1-70168364fd51-pdfplumber-0.11.10/snapshot.json"
+      },
+      "content_checks": [
+        {
+          "pdf_page": 95,
+          "excerpts": [
+            "合并利润表",
+            "单位:元",
+            "2024年度 2023年度",
+            "其中:营业收入"
+          ]
+        }
+      ]
+    },
+    {
+      "status": "REVIEWED_REMOTE",
+      "manifest": {
+        "document_id": "cninfo-688072-2024-ar-1223286833",
+        "snapshot_id": "tuojing-2024-v1",
+        "company_id": "tuojing",
+        "ts_code": "688072.SH",
+        "title": "拓荆科技股份有限公司2024年年度报告",
+        "document_type": "ANNUAL_REPORT_FULL",
+        "reporting_period": "2024",
+        "published_on": "2025-04-25",
+        "time_precision": "DATE",
+        "date_status": "CNINFO_PDF_DATE",
+        "date_evidence_ref": "https://static.cninfo.com.cn/finalpage/2025-04-25/1223286833.PDF",
+        "landing_url": "https://www.cninfo.com.cn/new/disclosure/detail?stockCode=688072&announcementId=1223286833",
+        "source_url": "https://static.cninfo.com.cn/finalpage/2025-04-25/1223286833.PDF",
+        "retrieved_at": "2026-12-12T04:26:39.359953Z",
+        "local_path": "storage/public_filings/cninfo-688072-2024-ar-1223286833/source.pdf",
+        "sha256": "15c7ebbcbe4cefc422885f4ff30789700b8a51aed4e33274528f153e0bbb1bdb",
+        "size_bytes": 3315003,
+        "page_count": 277,
+        "version_status": "CNINFO_2024_FULL_REPORT",
+        "supersedes_id": null,
+        "correction_search_status": "NOT_SEARCHED",
+        "usage_status": "LOCAL_RESEARCH",
+        "extraction_status": "PENDING_VERIFICATION",
+        "parser_version": "pdfplumber 0.11.10"
+      },
+      "snapshot": {
+        "snapshot_id": "s3-tuojing-2024-v1-15c7ebbcbe4c-pdfplumber-0.11.10",
+        "document_id": "cninfo-688072-2024-ar-1223286833",
+        "page_count": 277,
+        "pages_sha256": "d1f50a4219220baea2e8b84f79b4da87ca24ab3c245af868ac7295bed12f95dd",
+        "pages_path": "storage/public_filings/cninfo-688072-2024-ar-1223286833/s3-tuojing-2024-v1-15c7ebbcbe4c-pdfplumber-0.11.10/pages.jsonl",
+        "snapshot_manifest_path": "storage/public_filings/cninfo-688072-2024-ar-1223286833/s3-tuojing-2024-v1-15c7ebbcbe4c-pdfplumber-0.11.10/snapshot.json"
+      },
+      "content_checks": [
+        {
+          "pdf_page": 156,
+          "excerpts": [
+            "合并利润表",
+            "2024年度 2023年度",
+            "其中:营业收入"
+          ]
+        }
+      ]
+    }
+  ]
+}

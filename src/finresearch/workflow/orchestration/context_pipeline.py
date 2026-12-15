@@ -31,8 +31,11 @@ class ContextPipelineResearch(UnifiedResearch):
             spec = self.session.store.task()['manifest'].get('spec')
             companies = [c for c in spec['scope']['companies']
                          if any(c in i['company_ids'] for i in spec['answer_items'])] if spec else []
-            commits = [self.session.store.latest_quality_commit(c) for c in companies]
-            if not companies or any(not commit or commit['accepted_analysis'].get('contract_revision') != 'context_analysis_1'
+            absent = {row['company_id'] for row in state['company_results']
+                      if row['status'] == 'CONTEXT_INSUFFICIENT'
+                      and row.get('measurement', {}).get('absent_material_sha256')}
+            commits = [self.session.store.latest_quality_commit(c) for c in companies if c not in absent]
+            if not commits or any(not commit or commit['accepted_analysis'].get('contract_revision') != 'context_analysis_1'
                                     for commit in commits):
                 status = self._nonwriter_status(reason)
         return super()._finish_run(state, status, reason)
@@ -63,7 +66,7 @@ class ContextPipelineResearch(UnifiedResearch):
             spec = sources.validate_session(self.session)
             if self.session.store.revision != result['research_revision']:
                 raise CommitConflict('作者就绪检查前research revision变化')
-            current, relations, commits, contexts = verified_analysis_materials(self.session, sources, spec)
+            current, relations, commits, contexts = verified_analysis_materials(self.session, sources, spec, stop=result)
             # The original writer reservation also enforces this same elapsed
             # deadline. Refuse before publication; never expand the limit.
             result = self._time_bound_result(state, result)

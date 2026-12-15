@@ -79,6 +79,7 @@ class SubscriptionConfig(StrictModel):
     base_url: Literal['https://api.openai.com/v1'] = RESOURCE
     model: Literal['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6.2-sol'] = 'gpt-6.1-terra'
     reasoning_effort: Literal['none', 'low', 'medium', 'high', 'xhigh', 'max'] = 'none'
+    service_tier: Literal['priority'] | None = Field(default=None, exclude_if=lambda v: v is None)
     single_call_timeout_seconds: int = Field(gt=0, le=600)
     maximum_wire_utf8_bytes: int = Field(gt=0, le=850000)
     maximum_stream_utf8_bytes: int = Field(default=128000000, gt=0, le=128000000)

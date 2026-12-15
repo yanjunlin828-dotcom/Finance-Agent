@@ -43,22 +43,34 @@ def _day(value):
     return date.fromisoformat(value[:10])
 
 
+class EmptyStatement(ValueError):
+    """A successful query with no matching filing."""
+
+
+class IncomparableStatement(ValueError):
+    """The issuer matches but the period, scope or currency does not."""
+
+
 def verify_annual_revenue(raw, company, year, as_of):
     params = parameters(company, year)
     response = json.loads(raw, parse_float=Decimal)
     if not isinstance(response, dict):
         raise ValueError("Expected an income statement response object")
     rows = response.get("data")
+    if rows == [] and response.get('count', 0) == 0 and response.get('success', True) is True:
+        raise EmptyStatement("Expected one period-filtered income statement")
     if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
             or any(response[k] != 1 for k in ("pages", "count") if k in response)):
         raise ValueError("Expected one period-filtered income statement")
     row = rows[0]
     period = date(year, 12, 31)
-    if (row.get("SECUCODE"), row.get("SECURITY_CODE"), row.get("ORG_TYPE"),
-        row.get("REPORT_TYPE"), row.get("REPORT_DATE_NAME"), row.get("CURRENCY"),
-        _day(row.get("REPORT_DATE"))) != (
-            company, company[:6], COMPANY_TYPES[company][1], "年报", f"{year}年报", "CNY", period):
-        raise ValueError("Income statement issuer, period, scope or currency disagrees")
+    mismatch = "Income statement issuer, period, scope or currency disagrees"
+    report_date = _day(row.get("REPORT_DATE"))
+    if (row.get("SECUCODE"), row.get("SECURITY_CODE")) != (company, company[:6]):
+        raise ValueError(mismatch)
+    if (row.get("ORG_TYPE"), row.get("REPORT_TYPE"), row.get("REPORT_DATE_NAME"),
+        row.get("CURRENCY"), report_date) != (COMPANY_TYPES[company][1], "年报", f"{year}年报", "CNY", period):
+        raise IncomparableStatement(mismatch)
     notice, version = _day(row.get("NOTICE_DATE")), _day(row.get("UPDATE_DATE"))
     if not period < notice <= version <= as_of:
         raise ValueError("Income statement version unavailable at the requested cutoff")

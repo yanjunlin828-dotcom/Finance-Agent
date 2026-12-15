@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
@@ -202,7 +203,7 @@ def bind_registration(conn, identity, context_binding, directory):
 
 def load_context(directory, identity, packet, artifact):
     directory = io_path(directory)
-    with sqlite3.connect(readonly_uri(directory / 'session.sqlite'), uri=True) as conn:
+    with closing(sqlite3.connect(readonly_uri(directory / 'session.sqlite'), uri=True)) as conn:
         conn.execute('PRAGMA query_only=ON')
         bound = _row(conn, repair_work=identity.work_item_id)
         if bound is None or bound['repair_identity'] != identity.model_dump(mode='json') or bound['artifact_id'] != artifact['artifact_id']:

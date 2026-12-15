@@ -1,6 +1,7 @@
 """Q8 read-only layered state; task_status is never evidence of a live process."""
 import hashlib
 import json
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 from finresearch.contracts.metrics import stable_sha256
@@ -99,7 +100,7 @@ def read_result_summary(directory: Path, *, source_root=None, process_ended=Fals
     """Read original SQLite and input hashes; never instantiate a mutable store."""
     directory = io_path(directory).resolve(strict=True)
     from finresearch.storage.sqlite_uri import readonly_uri
-    with sqlite3.connect(readonly_uri(directory/'session.sqlite'), uri=True) as conn:
+    with closing(sqlite3.connect(readonly_uri(directory/'session.sqlite'), uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')

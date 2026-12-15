@@ -102,6 +102,11 @@ def _validate_adoption(packet, projection, requirements, response, evidence_uses
     from finresearch.workflow.evidence.context_activation import accept_activation, item_scope_activation
     activation = (accept_activation(projection, packet, registry, response) if item_scope is None else
                   item_scope_activation(projection, packet, registry, response, item_scope))
+    from .context_evidence import node_read_registry
+    extended = node_read_registry(packet, registry)
+    if extended is not registry:
+        registry = extended
+        requirements = tuple(r for r in registry.requirements if (r.company_id, r.item_id) in expected)
     units = {q['quote_id']: q for q in packet['quote_units']}
     sources_by_ref = records_by_ref(packet)
     delivered = set(projection['manifest']['anchor_quote_ids'])
@@ -327,9 +332,12 @@ def _validate_adoption(packet, projection, requirements, response, evidence_uses
             if direct:
                 from finresearch.workflow.analysis.context_attribution import numeric_source_attribution
                 observation = sources_by_ref.get(ref_key(boundary.observation_ref))
+                origin = boundary.row_range.source_ref if boundary.row_range else boundary.statement_ref
+                source = sources_by_ref.get(ref_key(origin))
                 if (not observation or finding.get('phenomenon_type') != 'NUMERIC'
                         or finding['dependencies'] != [boundary.observation_ref.model_dump(mode='json')]
-                        or boundary.row_range.source_ref.model_dump(mode='json') not in observation['payload']['dependencies']
+                        or origin.model_dump(mode='json') not in observation['payload']['dependencies']
+                        or (boundary.statement_ref and (not source or not source['payload'].get('statement')))
                         or numeric_source_attribution(packet, observation) != boundary.number_source):
                     errors.append(boundary.item_id + ': direct observation source differs from its accepted finding')
             elif attributed:

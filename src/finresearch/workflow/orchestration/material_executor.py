@@ -291,16 +291,27 @@ class MaterialExecutor:
                 if item["payload"]["calculation"]["status"] != "VALID":
                     result.update(status="UNAVAILABLE", failure_type=item["payload"]["calculation"]["status"])
         elif need.kind in {"BACKGROUND", "TEXT_EVIDENCE"}:
+            from finresearch.retrieval.disclosure import focus_query, product_supplement
+            focused = (need.kind == "TEXT_EVIDENCE" and getattr(self.sources.inputs, "planning_ingress", None)
+                       and self.session.store.planning_tree().allow_local_item_limits)
             query = RetrievalQuery(question=need.query, company_id=need.company_id, reporting_year=need.fiscal_year or 2024,
                 as_of_date=spec.scope.as_of.date(), corpus_snapshot_id=spec.source_snapshot_id,
                 top_k=self.sources.inputs.configs["ranking"]["top_k"])
-            found = local_sources.retriever.retrieve(query, "bm25")
-            if not found.hits:
-                result.update(status="NO_HIT" if found.eligible_documents else "UNAVAILABLE")
-            for hit in found.hits:
-                result["records"].append(excerpt(self.sources, spec, hit.chunk.document_id, hit.chunk.pdf_page))
-                for neighbor in hit.adjacent_context:
-                    result["records"].append(excerpt(self.sources, spec, neighbor["document_id"], neighbor["pdf_page"]))
+            gap = None
+            if focused and need.target_refs and self.session.research_control:
+                gap = self.session.research_control.cursor.load().get('node_gap')
+            if (gap and gap.get('read_ranges') and gap['need']['query'] == need.query
+                    and focus_query(need.query) == '营业收入构成'):
+                doc = gap['document_id']
+                if self.sources.corpus.eligible_documents(query) != [doc]:
+                    raise CommitConflict("补查不能超出已采纳资料的授权范围")
+                passages = product_supplement(self.sources.by_page, doc, need.query, gap['read_ranges'])
+                if not passages:
+                    return dict(status='NO_HIT', failure_type='NO_NEW_RANGE', records=[], read_bytes=0)
+                result['records'] = [excerpt(self.sources, spec, doc, r['pdf_page'], r['line_start'], r['line_end'])
+                                     for r in passages]
+            else:
+                self._search_text(spec, need, query, focused, result)
         elif need.kind == "EXTEND_EXCERPT":
             old = self.session.store.current(need.locator_ref.record_id)
             doc = old.payload.locators[0].document_id
@@ -311,6 +322,32 @@ class MaterialExecutor:
         result["records"] = list({r["record_id"]: r for r in result["records"]}.values())
         result["read_bytes"] = sum(len(loc["text"].encode("utf-8")) for r in result["records"] if r["payload"]["kind"] == "EVIDENCE" for loc in r["payload"]["locators"])
         return result
+
+    def _search_text(self, spec, need, query, focused, result):
+        from finresearch.retrieval.disclosure import disclosure_lines, disclosure_queries
+        for terms in disclosure_queries(need.query) if focused else (need.query,):
+            # Include only the task's mounted, verified filings for a disclosure query.
+            try:
+                found = self.sources.retriever.retrieve(query.model_copy(update={'question': terms}), "bm25")
+            except (FileNotFoundError, PermissionError):
+                raise
+            except OSError as exc:
+                raise TransientReadError("本次资料检索暂时失败") from exc
+            for hit in found.hits:
+                chunk = hit.chunk
+                if focused:
+                    page = self.sources.by_page.get((chunk.document_id, chunk.pdf_page))
+                    if page is None:
+                        continue
+                    if not disclosure_lines(need.query, page.normalized_text, chunk.line_start, chunk.line_end):
+                        continue
+                result["records"].append(excerpt(self.sources, spec, chunk.document_id, chunk.pdf_page))
+                for neighbor in (() if focused else hit.adjacent_context):
+                    result["records"].append(excerpt(self.sources, spec, neighbor["document_id"], neighbor["pdf_page"]))
+            if result['records']:
+                return
+        result.update(status="NO_HIT" if found.eligible_documents else "UNAVAILABLE",
+                      failure_type="QUERY_NO_HIT" if found.eligible_documents else "SOURCE_UNAVAILABLE")
 
     def _register(self, spec, item):
         payload = verify_excerpt(self.sources, spec, item["payload"]) if item["payload"]["kind"] == "EVIDENCE" else verify_numeric(self.sources, spec, item, self.session.store)
@@ -448,7 +485,7 @@ assembles model context. Test hooks expose crash boundaries, never model tools.
                     raise
                 except TransientReadError:
                     raw = self._failed_read(arguments)
-                except (ValueError, KeyError):
+                except (ValueError, KeyError, OSError):
                     raw = self._failed_read(arguments)
                 except RuntimeError:
                     if self.session.store.action_state("V2_MATERIAL_READ", arguments) != "FAILED":
@@ -563,8 +600,10 @@ assembles model context. Test hooks expose crash boundaries, never model tools.
             "tool_version": TOOL_VERSION, "dependencies": [r.ref.model_dump(mode="json") for r in dependencies] if dependencies else None})
 
     def _failed_read(self, arguments):
+        from .material_outcomes import source_issue
         kind = self.session.store.material_failure_type(arguments)
-        status = "TRANSIENT_FAILURE" if kind == "TransientReadError" else "REQUIRES_NEW_SNAPSHOT" if kind in {"ValueError", "KeyError", "ValidationError"} else "UNAVAILABLE"
+        status = {"TEMPORARY": "TRANSIENT_FAILURE", "IDENTITY_CONFLICT": "REQUIRES_NEW_SNAPSHOT"}.get(
+            source_issue(kind), "UNAVAILABLE")
         return {"status": status, "failure_type": kind or "NONRETRYABLE_TOOL_FAILURE", "records": [], "read_bytes": 0}
 
     def _publish_bundle(self, delivery_id, bundle):

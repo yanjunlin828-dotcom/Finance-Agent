@@ -6,7 +6,9 @@ from finresearch.contracts.leaf_analysis import UNVERIFIED_NODE_QUANTITY
 from finresearch.interface import ResearchPipeline
 
 from .archive import CALC_LABELS, display_calculation, read, run_directory, run_title, saved_state
-from . import local_revenue
+from . import local_revenue, local_results
+from .research_nodes import node_board
+from .sources import citation_links
 
 METRIC_LABELS = {'operating_cash_flow_net': '经营现金流净额', 'revenue': '营业收入'}
 UNIT_LABELS = {'CNY_YUAN': '元'}
@@ -59,13 +61,49 @@ def _reading_blocks(mapping):
             for p in mapping.get('paragraphs', ()) if 'text' in p and 'heading' in p]
 
 
+def _reading_title(question):
+    title = question.removeprefix('请核查').split('，并分别')[0].strip()
+    if len(title) > 72:
+        end = max(title.rfind(mark, 0, 72) for mark in '？?')
+        if end > 0:
+            return title[:end + 1]
+    return title.rstrip('。？')
+
+
+def _reading_limit(item):
+    if item['status'] == 'MATERIAL_UNAVAILABLE':
+        return item['company_id'] + ' 缺少本问所需资料，暂时无法判断。'
+    evaluation = item.get('model_evaluation') or {}
+    limits = [q for q in evaluation.get('limitation_requirements', ()) if q.get('detail')]
+    missing = [q['detail'] for q in limits if q.get('reason_code') == 'MISSING_EVIDENCE']
+    if missing:
+        return ' '.join(dict.fromkeys(missing))
+    # The parent states the final scope before inheriting local child caveats.
+    return limits[0]['detail'] if limits else evaluation.get('explanation') or item['status']
+
+
 def publication_view(root, name):
-    local = local_revenue.read_result(root, name)
+    if name.startswith('research-'):
+        from .adaptive.engine import display_title, folder, read_json
+        directory = folder(root,name)
+        report = directory/'reading-v2.json' if (directory/'reading-v2.json').is_file() else directory/'report.json'
+        if report.is_file():
+            article = read_json(report)
+            if article.get('question') and article['question'] == article.get('title'):
+                article['displayTitle'] = display_title(directory, article['question'])
+            return article
+    local = local_results.read_result(root, name)
     if local is not None:
         body, result = local
+        if result['kind'] == local_results.SERIES:
+            return result['fact']
         return local_revenue.publication(name, body, result['fact'])
     directory = run_directory(root, name)
-    if saved_state(directory)['status'] != 'PUBLISHED':
+    state = saved_state(directory)
+    from .limited_report import article_result, limited_report
+    if state['status'] != 'PUBLISHED':
+        if report := limited_report(name, state, question=read(directory / 'pipeline.json')['request']['question']):
+            return report
         raise FileNotFoundError('REPORT_NOT_PUBLISHED')
     sealed = ResearchPipeline.read_archive(root, directory)['publication']
     outputs = sealed['outputs']
@@ -83,6 +121,18 @@ def publication_view(root, name):
         elif calc := payload.get('calculation'):
             by_input[calc['calculation_id']] = payload
 
+    board = node_board(directory, state, {}) or {}
+    plan = state.get('planning_tree') or {}
+    lookup = citation_links(plan, records, board.get('versions', ()))
+    titles = {(d['document_id'], d.get('document_sha256')): d.get('title')
+              for d in (plan.get('source_catalog') or {}).get('documents', ())}
+    if plan.get('public_filing_retrieval'):
+        from finresearch.workflow.orchestration.unified_inputs import REMOTE_REGISTRY
+        catalog = root / REMOTE_REGISTRY
+        if catalog.is_file():
+            for row in read(catalog)['reviewed_remote']:
+                doc = row['manifest']
+                titles.setdefault((doc['document_id'], doc['sha256']), doc['title'])
     known_calculations, citations = {}, []
     for entry in mapping['targets']:
         if 'target' in entry:  # Earlier sealed citation-map layout.
@@ -91,6 +141,8 @@ def publication_view(root, name):
                      'ref': target['ref'], 'regions': target.get('locators', ()), 'record': entry['record']}
         kind = entry['kind']
         citation = {'number': entry['number'], 'kind': kind, 'inputs': entry.get('input_citation_numbers', [])}
+        if nodes := lookup(entry):
+            citation['nodes'] = nodes
         if kind == 'STRUCTURED_FIELD':
             citation['statement'] = entry['statement']
         elif kind == 'CALCULATION':
@@ -100,6 +152,8 @@ def publication_view(root, name):
             citation['calculation'] = ref
         else:
             citation['regions'] = [{'document': r['document_id'], 'page': r['pdf_page'],
+                                    'title': titles.get((r['document_id'], r.get('document_sha256'))),
+                                    'documentSha256': r.get('document_sha256'),
                                     'firstLine': r['line_start'], 'lastLine': r['line_end'],
                                     'text': r.get('raw_text', r.get('text', ''))}
                                    for r in entry.get('regions', ())]
@@ -109,9 +163,13 @@ def publication_view(root, name):
     research = final.get('research') or {}
     questions = {item['item_id']: item['question']
                  for item in (research.get('spec') or {}).get('answer_items', ())}
-    limitations = [{'title': questions.get(item['item_id'], item['item_id']),
-                    'text': (item.get('model_evaluation') or {}).get('explanation') or item['status']}
-                   for item in research.get('answer_items', ()) if item['status'] != 'ANSWERED']
+    samples = research.get('stop_detail', {}).get('sample_coverage', ())
+    missing = {(s['item_id'], c) for s in samples for c in s['without_evidence']}
+    limitations = [{'title': questions[s['item_id']], 'text': s['detail']} for s in samples]
+    limitations.extend({'title': questions.get(item['item_id'], item['item_id']),
+                    'text': _reading_limit(item)}
+                   for item in research.get('answer_items', ()) if item['status'] != 'ANSWERED'
+                   and not (item['status'] == 'MATERIAL_UNAVAILABLE' and (item['item_id'], item['company_id']) in missing))
     for root in final.get('limited_item_roots', ()):
         title = questions.get(root['item_id'], root['item_id'])
         limitation = {'title': title, 'text': root['detail']}
@@ -120,6 +178,8 @@ def publication_view(root, name):
     isolated = final.get('isolated_writer_paragraphs', ())
     if isolated:
         labels = {'QUOTE_NOT_IN_FROZEN_CATALOG': '引用不在本任务已核范围内',
+                  'REFERENCE_NOT_IN_FROZEN_CATALOG': '引用不在本任务已核范围内',
+                  'INSUFFICIENT_COMPANY_COVERAGE': '缺少可比公司的证据',
                   'UNSUPPORTED_FINANCIAL_ASSERTION': '存在未核实的财务表述'}
         reasons = '、'.join(sorted({labels[row['reason']] for row in isolated}))
         limitations.append({'title': '原稿片段未刊出',
@@ -132,9 +192,11 @@ def publication_view(root, name):
     for item_id in dict.fromkeys(row['item_id'] for row in table_limits):
         limitations.append({'title': questions.get(item_id, item_id),
                             'text': '表格已核对到所引数值。整段表文未被此问采用，引用范围仍待复核。'})
-    return {'runId': name, 'runTitle': run_title(name), 'title': question.removeprefix('请核查').split('，并分别')[0].rstrip('。？'),
-            'question': question, 'scope': {'companies': scope.get('companies', ()),
+    kind, label = article_result(outputs)
+    return {'runId': name, 'runTitle': run_title(name), 'title': _reading_title(question),
+            'question': question, 'subject': next(iter(questions.values())) if len(questions) == 1 else None,
+            'scope': {'companies': scope.get('companies', ()),
                     'years': scope.get('fiscal_years', ()), 'asOf': scope.get('as_of')},
-            'status': '有限发布' if final.get('overall_status') == 'PARTIAL' else '已发布',
+            'status': label, 'resultKind': kind, 'sourceOnly': False,
             'limitations': limitations, 'blocks': _reading_blocks(mapping), 'citations': citations,
             'calculations': list(known_calculations.values()), 'markdown': outputs['report.md']}

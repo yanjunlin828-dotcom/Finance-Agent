@@ -57,7 +57,12 @@ Unicode 码点区间 [start,end) 和原文。把查证不足、引用和写作�
 两期现金流收入比的相对水平和变化。负基期或零基期导致同比不可算时保留方向和可算的比率。
 区分时点存量和期间流量。没有用户或登记规则明确提供的阈值时，报告可比较的维度并保留定性判断。
 核查公司归因时，分别规划报表事实、公司原话和用户要求的独立佐证，说明这些来源分别能支持什么结论。
+当用户要求分开回答报表事实与公司解释，二者各自可核查时，分别列为独立问项，各自先查直接证据。
+只需比较同一指标两期的方向时，直接绑定两个期间的同口径原值；不要为了归类额外引入其他指标。
+仅当用户明确要求先读解释、遇到特定情况再补查时，把触发条件和补查目标写进解释叶的 check。
+该叶先绑定用于识别原因的原文，未知的后续项目由分析据实发起补查，勿提前猜测或创建金额规则。
 只有同一父问的几个直接观测子叶各自都足以完成同一判断时，才在 combine 填 direct_route_mode=ANY_COMPLETE_CHILD。
+父问只需逐项列出子问题的独立结果时，在 combine 填 aggregation=COLLECT_FACTS。要比较、解释、归因或权衡时省略该字段。
 每个子叶的必需证据须全部可映射。所有完整路线保留取材；仅部分路线完整时保留其他路线的缺口。
 这类局部缺项本身不暂停任务。分子与分母、不同年度、分别必查的事项不拆成替代路线。
 同一个宽泛关键词串不能同时验证多个归因。分别写清要核查的说法、主体和证据类型。
@@ -71,7 +76,9 @@ Unicode 码点区间 [start,end) 和原文。把查证不足、引用和写作�
 行列、口径及单位。若叶的核查步骤要求直接查看报表表头、单位、列标题或原文，除数值证据外，
 给该叶另挂 TEXT_EVIDENCE。指标定位能追溯原表，但不会把原文范围交付给叶。原表文本用
 SEARCH / FILING_TABLE 指明报告年度、表名和目标项目。仅需给数值和出处定位的叶可沿用指标定位。
-未登记指标的报表金额使用 REPORTED_AMOUNT 和 FILING_TABLE。填写 table_target 的正式报表类别及
+分产品营收按 TEXT_EVIDENCE 的 FILING_TABLE 搜索“营业收入构成 分产品”，取原表分组及金额列。
+相邻两年可先核查同份年报的本期和上期列，除非用户指定分别核对原年报。别把分产品明细当作合并利润表项目。
+其他未登记指标的报表金额使用 REPORTED_AMOUNT 和 FILING_TABLE。填写 table_target 的正式报表类别及
 目标行名，并给出取值年度和口径。检索词负责寻找候选，报表与行名用于后续审阅核对。
 新闻目标写可接受的发布时间窗、内容及元数据，例如标题、发布主体、原文地址、出处和引句；只给截止日时省略起日。
 用户明确要求的证据标记 mandatory；可作补充的证据保留为可选。目录只是查证起点，不能保证实物已取得。
@@ -147,6 +154,8 @@ def _planning_example(packet, catalog, inputs):
                 "source_target": {"mode": "EXACT", "locator_id": location.locator_id}}],
         })
 
+    if TREE_PLANNING_EXAMPLE not in inputs.lock:
+        return ""
     example = inputs.read(TREE_PLANNING_EXAMPLE)
     positive = example["scenarios"]["news_optional"]
     request = PlanningRequest.model_validate(positive["request"])
@@ -290,6 +299,25 @@ def validate_quality_needs(spec, raw_needs):
     return originals
 
 
+def item_question(question, item, *, single):
+    """A shortcut in one clause must not change another item's obligations."""
+    if single:
+        return question
+    if not isinstance(item, dict):
+        item = item.model_dump()
+    return ' '.join(question[s['start']:s['end']] for s in item.get('question_spans', ())
+                    if question[s['start']:s['end']] == s['text'])
+
+
+def direction_only(question, pair):
+    """An explicit two-period comparison of one metric needs no unrelated ratios."""
+    return (len(pair) == 2 and all(n['kind'] == 'METRIC' and n['mandatory'] for n in pair)
+            and pair[0]['metric_id'] == pair[1]['metric_id'] and pair[0]['fiscal_year'] != pair[1]['fiscal_year']
+            and (bool(re.search(r'(?:只|仅)(?:需要|需|要)?(?:判断|比较|核对|看)(?:变动|变化|增减)?方向', question))
+                 or (bool(re.search(r'(?:是否|能否)(?:直接)?(?:可比|比较)|口径是否一致', question))
+                     and not re.search(r'增速|同比|增长率|增幅|增长多少|变化多少|差额|比率|占比', question))))
+
+
 def expand_quality_needs(spec, raw_needs, protocol, *, parent_templates=None, unmapped_background_parents=(),
                          unqueried_disclosures=()):
     from finresearch.workflow.orchestration.research_planner import expand_needs
@@ -312,13 +340,26 @@ def expand_quality_needs(spec, raw_needs, protocol, *, parent_templates=None, un
                     requirement.mandatory, parent_templates[company, requirement.requirement_id])
             selected = [n for n in originals if n.company_id == company and requirement.requirement_id in n.answer_requirement_ids]
             if requirement.kind == 'SINGLE_VALUE':
+                # A shared lookup may lack a mapping for this company. The tree
+                # review verifies its exact missing binding before execution.
+                if (parent_templates is not None and not selected
+                        and any(i.parent_requirement_id == requirement.requirement_id
+                                and company in i.company_ids and len(i.company_ids) > 1 for i in items.values())):
+                    continue
                 if len(selected) != 1 or selected[0].kind != 'METRIC' or not selected[0].mandatory:
                     raise ValueError('单值模板只能绑定一项明确的必需指标与取值年度')
                 continue
             legacy = []
+            first = None
             if requirement.kind == 'DISCLOSURE_CONTEXT':
                 first = next((n for n in selected if n.kind == 'TEXT_EVIDENCE'), None)
                 if first is None:
+                    group = [i for i in items.values() if i.parent_requirement_id == requirement.requirement_id
+                             and company in i.company_ids]
+                    if (parent_templates is not None and len(selected) == 2 and len(group) == 1
+                            and direction_only(item_question(spec.request.question, group[0], single=len(items) == 1),
+                                               [n.model_dump() for n in selected])):
+                        continue
                     if (parent_templates is not None and not requirement.mandatory and not selected
                             and (company, requirement.requirement_id) in unmapped_background_parents):
                         continue
@@ -331,13 +372,24 @@ def expand_quality_needs(spec, raw_needs, protocol, *, parent_templates=None, un
                     # the original multi-parent request remains intact below.
                     fields['answer_requirement_ids'] = (requirement.requirement_id,)
                 legacy.append(MaterialNeed.model_validate(fields))
-            closure = expand_needs(FinancialScope(companies=(company,), as_of=spec.scope.as_of),
-                (requirement,), legacy, protocol,
-                extra_calculations=tuple(n for n in selected if n.kind == 'CALCULATION')
-                    if parent_templates is not None else ())
-            for n in closure:
-                bound = tuple(i.item_id for i in items.values() if i.parent_requirement_id == requirement.requirement_id and company in i.company_ids)
-                base.append(MaterialNeedQuality(**n.model_dump(), answer_item_ids=bound, origin='BASE_PREPARATION'))
+            scope = FinancialScope(companies=(company,), as_of=spec.scope.as_of)
+            bound = tuple(i.item_id for i in items.values()
+                          if i.parent_requirement_id == requirement.requirement_id and company in i.company_ids)
+            # Expand the template once. Item-selected formulas own their dependencies
+            # independently, even when the executor can share the physical reads.
+            defaults = expand_needs(scope, (requirement,), legacy, protocol)
+            default_reads = {read_key(n) for n in defaults}
+            for n in defaults:
+                owners = first.answer_item_ids if parent_templates and first and n.local_id == first.local_id else bound
+                base.append(MaterialNeedQuality(**n.model_dump(), answer_item_ids=owners, origin='BASE_PREPARATION'))
+            if parent_templates is not None:
+                for calc in selected:
+                    if calc.kind != 'CALCULATION' or read_key(calc) in default_reads:
+                        continue
+                    owners = tuple(i for i in bound if i in calc.answer_item_ids)
+                    for n in expand_needs(scope, (requirement,), legacy, protocol, extra_calculations=(calc,)):
+                        if read_key(n) not in default_reads:
+                            base.append(MaterialNeedQuality(**n.model_dump(), answer_item_ids=owners, origin='BASE_PREPARATION'))
     # Merge automatic dependencies only; original user needs retain independent
     # IDs and completion conditions, while the executor merges actual reads.
     by_key = {}
@@ -345,7 +397,8 @@ def expand_quality_needs(spec, raw_needs, protocol, *, parent_templates=None, un
         key = read_key(n)
         if key in by_key:
             old = by_key[key]
-            by_key[key] = old.model_copy(update={'answer_requirement_ids': tuple(dict.fromkeys((*old.answer_requirement_ids, *n.answer_requirement_ids))),
+            by_key[key] = old.model_copy(update={'mandatory': old.mandatory or n.mandatory,
+                'answer_requirement_ids': tuple(dict.fromkeys((*old.answer_requirement_ids, *n.answer_requirement_ids))),
                 'answer_item_ids': tuple(dict.fromkeys((*old.answer_item_ids, *n.answer_item_ids)))})
         else:
             by_key[key] = n

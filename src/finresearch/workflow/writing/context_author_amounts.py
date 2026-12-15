@@ -25,7 +25,8 @@ def accepted_amounts(context, commit, plan):
     return proof.derived_numeric_bindings, roots, stable_sha256(proof.model_dump(mode='json'))
 
 
-def select_amounts(amounts, roots, acceptance_sha256, company, item, dependencies, context, source_specs):
+def select_amounts(amounts, roots, acceptance_sha256, company, item, dependencies, context, source_specs,
+                   *, item_sources=None):
     selected, sources = [], set()
     for amount in amounts:
         if (amount.company_id, amount.item_id) != (company, item):
@@ -37,8 +38,8 @@ def select_amounts(amounts, roots, acceptance_sha256, company, item, dependencie
         identifiers = []
         for region in amount.context_ranges:
             source = _slice(context['canonical_packet'], region)
-            if ref_key(region.source_ref) not in dependencies:
-                raise ValueError('C5金额表头/单位原文不在当前命题闭包')
+            if ref_key(region.source_ref) not in (item_sources or dependencies):
+                raise ValueError('C5金额表头/单位原文不在本问已采纳的证据中')
             identifier = 'amount-source-' + stable_sha256(source.model_dump(mode='json', exclude={'text'}))[:32]
             source_specs[identifier] = {'kind':'ADOPTED_AMOUNT_SOURCE', 'issuer':source.issuer,
                                         'sources':[source.model_dump(mode='json')]}

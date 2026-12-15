@@ -52,12 +52,17 @@ class UnifiedAnalysis:
             raise ValueError("分析和组装必须使用同一Session")
         self.session, self.assembler = session, assembler
 
+    def _record_model_result(self, prepared, category=None):
+        from finresearch.workflow.experiments.experiment_calls import record_batch_result
+
+        scope = (getattr(prepared.packet, 'planning_leaf_workset', None) or {}).get('node_scope', {})
+        if scope.get('collection') != 'COLLECT_FACTS' or self.session.runtime.live_enabled:
+            record_batch_result(self.session, prepared.identity.work_item_id, category)
+
     def _adopt_node(self, prepared, receipt, trace, after_validation):
         from finresearch.contracts.leaf_analysis import NODE_POSTORDER
         from finresearch.workflow.analysis.context_analysis import node_adoption_artifact, verify_task_ingress
         from finresearch.workflow.evidence.context_requirement_store import verify_requirement_binding
-        from finresearch.workflow.experiments.experiment_calls import record_batch_result
-
         identity, context = prepared.identity, prepared.context
         work = identity.work_item_id
         with task_lock(self.session.lock_path):
@@ -78,7 +83,7 @@ class UnifiedAnalysis:
                 artifact = node_adoption_artifact(identity, context, receipt, diagnostics=trace)
             if after_validation:
                 after_validation()
-            record_batch_result(self.session, work)
+            self._record_model_result(prepared)
             atomic_artifact(self.session.directory / 'analysis_validation' / (stable_sha256(artifact) + '.json'), encoded(artifact))
         _save_diagnostics(self.session, trace, accepted='limitation_reason' not in artifact['node_adoption'])
         scope = prepared.packet.planning_leaf_workset
@@ -109,7 +114,17 @@ class UnifiedAnalysis:
         if actual != prepared:
             raise UnsafeResume("调用资料/消息不是唯一组装器登记内容")
         committed = self.session.store.analysis_result(prepared.operation_id)
-        if committed is None:
+        focus = (getattr(prepared.packet, 'planning_leaf_workset', None) or {}).get('node_scope') or {}
+        if focus.get('collection') == 'COLLECT_FACTS' and not self.session.runtime.live_enabled:
+            from finresearch.workflow.orchestration.node_analysis import collection_response
+            with task_lock(self.session.lock_path):
+                self.session._check_inputs()
+                if self.session.research_control:
+                    self.session.research_control.check_time()
+                receipt = dict(identity=prepared.identity.model_dump(mode='json'), response=collection_response(focus),
+                               mode='OFFLINE_FIXTURE', reservation=None, actual_cost='0')
+                self.session.store.record_receipt(work, receipt)
+        elif committed is None:
             receipt = invoke_role(self.session,work,client,prepared.messages,after_receipt=after_receipt)
         else:
             receipt = self.session.store.work(work)["receipt"]
@@ -214,8 +229,7 @@ class UnifiedAnalysis:
                 diagnostic = _save_diagnostics(self.session, trace, accepted=False)
                 if capture is not None:
                     capture.save(self.session, diagnostic)
-                from finresearch.workflow.experiments.experiment_calls import record_batch_result
-                record_batch_result(self.session, work, diagnostic['budget_category'])
+                self._record_model_result(prepared, diagnostic['budget_category'])
             raise
         accepted_envelope = None
         if report.accepted and self.session.codec.quality:
@@ -271,8 +285,7 @@ class UnifiedAnalysis:
                 if commit_error is not None:
                     raise commit_error
                 return AnalysisOutcome('NODE_COMPANY_COMMIT_REQUIRED', work, report)
-            from finresearch.workflow.experiments.experiment_calls import record_batch_result
-            record_batch_result(self.session, work, batch_failure or ('ADOPTION_COVERAGE' if context is not None else 'ANALYSIS_CONTRACT'))
+            self._record_model_result(prepared, batch_failure or ('ADOPTION_COVERAGE' if context is not None else 'ANALYSIS_CONTRACT'))
             if commit_error is not None:
                 raise commit_error
             if trace is not None and trace.primary == 'INTERNAL_ERROR':
@@ -284,6 +297,5 @@ class UnifiedAnalysis:
             raise UnsafeResume("唯一提交与原始回执不符")
         result = self.session.submit(response.proposal, accepted_envelope=accepted_envelope, after_commit=after_commit,
             before_checkpoint_replace=before_checkpoint_replace)
-        from finresearch.workflow.experiments.experiment_calls import record_batch_result
-        record_batch_result(self.session, work)
+        self._record_model_result(prepared)
         return AnalysisOutcome("ACCEPTED", work, report, response, result)

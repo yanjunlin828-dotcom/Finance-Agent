@@ -19,6 +19,33 @@ from decimal import Decimal
 from finresearch.model.experiment_budget import BatchLimit
 
 
+def unavailable_items(spec, rows):
+    """Keep program-confirmed empty branches separate from model evaluations."""
+    return [dict(company_id=row['company_id'], item_id=item.item_id, question=item.question,
+                 material_limits=row['measurement']['material_limits'])
+            for row in rows if row['status'] == 'CONTEXT_INSUFFICIENT'
+            and row.get('measurement', {}).get('absent_material_sha256')
+            for item in spec.answer_items if row['company_id'] in item.company_ids]
+
+
+def sample_coverage(spec, evaluations):
+    """Count only actual adopted findings for each shared question, including limited ones."""
+    used = {(row['item_id'], row['company_id']) for row in evaluations
+            if row['status'] in ('ANSWERED', 'LIMITED')
+            and (row.get('model_evaluation') or {}).get('finding_refs')}
+    coverage = []
+    for item in spec.answer_items:
+        if len(item.company_ids) < 2:
+            continue
+        covered = sorted(c for c in item.company_ids if (item.item_id, c) in used)
+        missing = sorted(set(item.company_ids) - set(covered))
+        detail = f'有可用证据的公司为 {len(covered)} / {len(item.company_ids)} 家。'
+        if missing:
+            detail += '缺少可用证据的公司包括' + '、'.join(missing) + '，涉及这些公司的比较暂无法确认。'
+        coverage.append(dict(item_id=item.item_id, with_evidence=covered, without_evidence=missing, detail=detail))
+    return coverage
+
+
 class UnifiedResearch:
     def _writer_resource_stop(self, research):
         coordinator = getattr(self.session, 'batch_calls', None)
@@ -95,10 +122,27 @@ class UnifiedResearch:
             return clients.get(company)
         return select(company, prepared, session=self.session)
 
-    def first_pass(self, planner_client, analysis_clients, *, analysis_hooks=None):
+    def _resume_company(self, row):
+        """A local read may advance the global revision without changing this company."""
+        company = row['company_id']
+        store = self.session.store
+        commit = store.latest_quality_commit(company)
+        if row['status'] == 'ACCEPTED':
+            if (not commit or commit['result']['operation_id'] != row['accepted_commit_id']
+                    or commit['company_id'] != company):
+                raise UnsafeResume('Prior company analysis no longer owns this work')
+            expected = commit['evaluated_material_sha256']
+        elif row['status'] == 'CONTEXT_INSUFFICIENT' and not commit:
+            expected = row['measurement'].get('absent_material_sha256')
+        else:
+            raise UnsafeResume('Unfinished company cannot be skipped after a local read')
+        if not expected or company_fingerprint(store, company) != expected:
+            raise UnsafeResume('Prior company materials changed during a local follow-up')
+
+    def first_pass(self, planner_client, analysis_clients, *, analysis_hooks=None, resumed=()):
         """Original request -> frozen goal -> actual material -> analysis -> stop.
 
-        Calls at most one registered analysis per company, never supplements.
+        Visit the company's actual dependencies and yield registered gaps to the loop.
         Missing clients preserve ANALYSIS_PENDING; known receipts can recover
         without calling their replay transports. Writer-ready output contains
         full current records, relations, per-requirement evaluations and limits.
@@ -120,36 +164,58 @@ class UnifiedResearch:
             if self.executor.sources.inputs.public_filing_policy is not None:
                 from finresearch.workflow.orchestration.public_filings import PublicFilingPreparation
                 snapshot = self.executor.execution_requirements(plan)
-                missing = PublicFilingPreparation(self.session, self.executor.sources).missing_reviewed_needs(snapshot)
+                missing = PublicFilingPreparation(self.session, self.executor.sources).missing_reviewed_needs(
+                    snapshot, allow_partial=self.planner.allow_local_item_limits)
                 if missing:
                     return {"status": "REQUIRED_PUBLIC_FILING_UNAVAILABLE", "need_ids": list(missing)}
         else:
             bundle = self.executor.execute(plan)
+        from finresearch.workflow.orchestration.node_analysis import NodeGapPending, final_open_gap
+        prior = {r['company_id']: r for r in resumed}
         results = []
         status = "READY_FOR_WRITER"
         for company in plan.spec.scope.companies:
             if self.session.codec.quality and not any(company in item.company_ids for item in plan.spec.answer_items):
+                continue
+            if company in prior:
+                row = prior[company]
+                self._resume_company(row)
+                results.append(row)
+                if self._company_evaluations(row, 'needs'):
+                    status = 'NEEDS_SUPPLEMENT'
+                elif status == 'READY_FOR_WRITER' and (row['status'] != 'ACCEPTED' or any(
+                        e['status'] != 'MET' for e in self._company_evaluations(row, 'requirements'))):
+                    status = 'LIMITED_READY_FOR_WRITER'
                 continue
             work = "first-analysis-" + company.replace(".", "-")
             while True:
                 if work in self.session.store.work_ids():
                     prepared = self.assembler.load(work)
                 else:
-                    prepared = self.assembler.prepare(plan, bundle, company, work)
-                client = self._analysis_client(analysis_clients, company, prepared)
+                    try:
+                        prepared = self.assembler.prepare(plan, bundle, company, work)
+                    except NodeGapPending as pending:
+                        pending.completed = [self._quality_cursor_row(r) for r in results]
+                        raise
+                client = self._analysis_client(analysis_clients, company, prepared) if prepared.status == "READY" else None
                 if prepared.status != "READY" or client is None:
                     break
                 outcome = self.analysis.run(prepared, client, **(analysis_hooks or {}).get(company, {}))
-                if outcome.status == "NODE_COMPANY_COMMIT_REQUIRED" and len(plan.spec.scope.companies) == 1:
-                    from finresearch.workflow.orchestration.node_analysis import NodeGapPending, final_open_gap
+                if outcome.status == "NODE_COMPANY_COMMIT_REQUIRED":
                     owner = final_open_gap(self.session.store, prepared)
                     if owner is not None:
-                        raise NodeGapPending(owner)
+                        raise NodeGapPending(owner, completed=[self._quality_cursor_row(r) for r in results])
                 if outcome.status != "NODE_ADOPTED":
                     break
             if prepared.status != "READY":
+                results.append({"company_id": company, "status": "CONTEXT_INSUFFICIENT", "measurement": prepared.measurement})
+                if prepared.measurement.get("absent_material_sha256"):
+                    if status == "READY_FOR_WRITER":
+                        status = "LIMITED_READY_FOR_WRITER"
+                    continue
                 status = "CONTEXT_INSUFFICIENT"
-                results.append({"company_id": company, "status": status, "measurement": prepared.measurement})
+                if prepared.measurement.get("material_limits"):
+                    continue
                 break
             if client is None:
                 status = "ANALYSIS_PENDING"
@@ -168,6 +234,11 @@ class UnifiedResearch:
                 status = "NEEDS_SUPPLEMENT"
             elif outcome.response.proposal.stop_reason == "NO_ACTIONABLE_GAP" and status == "READY_FOR_WRITER":
                 status = "LIMITED_READY_FOR_WRITER"
+        if status in {"NEEDS_SUPPLEMENT", "READY_FOR_WRITER", "LIMITED_READY_FOR_WRITER"} and (
+                not any(row['status'] == 'ACCEPTED' for row in results)
+                or any(row['status'] == 'CONTEXT_INSUFFICIENT' and not row['measurement'].get('absent_material_sha256')
+                       for row in results)):
+            status = "CONTEXT_INSUFFICIENT"
         result = {"schema_version": 2, "workflow_version": "UNIFIED_V2", "mode": self.session.runtime.execution_mode,
             "status": status, "spec": plan.spec.model_dump(mode="json"), "research_revision": self.session.store.revision,
             "company_results": results, "records": [r.model_dump(mode="json") for r in self.session.store.current_view()],
@@ -250,7 +321,10 @@ class UnifiedResearch:
                 analysis_work_ids=[prepared.identity.work_item_id], commits=[prepared.operation_id])
             row = dict(company_id=company, status='ACCEPTED', work_item_id=prepared.identity.work_item_id, accepted_commit_id=prepared.operation_id)
             prior = [r for r in state['company_results'] if r['company_id'] != company]
-            self._save_run(state, phase='ROUTE', active=None, node_gap=None, trace=[*state['trace'], trace],
+            # Return to the interrupted first pass so later companies get their own
+            # turn. Reuse earlier accepted work only against its current fingerprint.
+            resume = 'FIRST_PASS' if len(plan.spec.scope.companies) > 1 else 'ROUTE'
+            self._save_run(state, phase=resume, active=None, node_gap=None, trace=[*state['trace'], trace],
                 company_results=[*prior, row], expected_revision=store.revision,
                 fingerprints={**state['fingerprints'], company: commit['evaluated_material_sha256']},
                 attempted=list(dict.fromkeys(state['attempted'] + active['request']['new_signatures'])))
@@ -344,6 +418,8 @@ class UnifiedResearch:
         if self.session.codec.quality and spec is not None:
             from finresearch.workflow.projection.quality_projection import answer_projection
             typed_spec = self.session.codec.spec.model_validate(spec)
+            unavailable = unavailable_items(typed_spec, state['company_results'])
+            absent = {entry['company_id'] for entry in unavailable}
             result['answer_items'] = []
             result['mandatory_qualifiers'] = []
             for company in typed_spec.scope.companies:
@@ -352,6 +428,9 @@ class UnifiedResearch:
                 if commit:
                     result['mandatory_qualifiers'].extend(commit['qualifiers'])
             result['contract_revision'] = self.session.codec.revision
+            for row in (*result['answer_items'], *result['answer_coverage']):
+                if row['company_id'] in absent and row['status'] == 'UNEVALUATED':
+                    row['status'] = 'MATERIAL_UNAVAILABLE'
             result['article_status'] = 'NOT_STARTED'
             parents = {i.item_id: i.parent_requirement_id for i in typed_spec.answer_items}
             for row in result['answer_coverage']:
@@ -371,6 +450,10 @@ class UnifiedResearch:
                 'remaining_proposed_needs': [n for row in state['company_results'] for n in self._company_evaluations(row, 'needs')],
                 'deferred_or_rejected': [t['request'] for t in state['trace']],
                 'pending_items': [{'company_id': i['company_id'], 'item_id': i['item_id']} for i in result['answer_items'] if i['status'] in {'PENDING_RECHECK', 'UNEVALUATED'}]}
+            if unavailable:
+                result['stop_detail']['unavailable_items'] = unavailable
+            if coverage := sample_coverage(typed_spec, result['answer_items']):
+                result['stop_detail']['sample_coverage'] = coverage
             # C4's finite resource stop is not a valid old writer handoff when
             # a registered new source has not yet been accepted by analysis.
             if status in {'READY_FOR_WRITER', 'LIMITED_READY_FOR_WRITER'} and any(
@@ -458,7 +541,10 @@ class UnifiedResearch:
                     if state["phase"] == "FIRST_PASS":
                         from finresearch.workflow.orchestration.node_analysis import NodeGapPending, verify_gap_owner
                         try:
-                            first = self.first_pass(planner_client,analysis_clients,analysis_hooks=analysis_hooks)
+                            completed = [row for row in state['company_results'] if
+                                         row.get('accepted_commit_id') or row.get('measurement', {}).get('absent_material_sha256')]
+                            first = self.first_pass(planner_client,analysis_clients,analysis_hooks=analysis_hooks,
+                                                    resumed=completed if state['trace'] else ())
                         except NodeGapPending as pending:
                             from finresearch.contracts.retrieval import RetrievalQuery
                             from finresearch.workflow.orchestration.quality_preparation import PreparationQueue
@@ -469,13 +555,17 @@ class UnifiedResearch:
                             query = RetrievalQuery(question=need['query'], company_id=need['company_id'],
                                 reporting_year=need['fiscal_year'], as_of_date=plan.spec.scope.as_of.date(),
                                 corpus_snapshot_id=plan.spec.source_snapshot_id, top_k=self.executor.sources.inputs.configs['ranking']['top_k'])
-                            if (self.executor.sources.inputs.public_filing_policy is not None
-                                    or self.executor.sources.corpus.eligible_documents(query) != [doc]):
-                                raise UnsafeResume('Follow-up search is not confined to the adopted local filing')
+                            sources = self.executor.sources
+                            # Public files enter this corpus only after their PDF and page hashes agree.
+                            if (sources.corpus.eligible_documents(query) != [doc]
+                                    or need['company_id'] != owner['company_id']
+                                    or doc not in sources.inputs.local_filing_ids and doc not in sources.inputs.public_filing_entries):
+                                raise UnsafeResume('Follow-up search is not confined to the adopted filing')
                             control.cursor.check_initial_revision(state)
                             prep = PreparationQueue(self.executor).load()
                             state = self._save_run(state, phase='ROUTE', node_gap=dict(owner, document_id=doc),
-                                expected_revision=self.session.store.revision, batch=prep['batch'])
+                                company_results=pending.completed,
+                                expected_revision=self.session.store.revision, batch=max(state['batch'], prep['batch']))
                             continue
                         if "company_results" not in first:
                             # PRE/POST planning waits remain owned by U2's reply contract.
@@ -487,7 +577,7 @@ class UnifiedResearch:
                         if self.session.codec.quality:
                             from finresearch.workflow.orchestration.quality_preparation import PreparationQueue
                             prep = PreparationQueue(self.executor).load()
-                            state = self._save_run(state, batch=prep['batch'])
+                            state = self._save_run(state, batch=max(state['batch'], prep['batch']))
                             plan = self.session.store.planning().accepted
                             commits = {c: self.session.store.latest_quality_commit(c) for c in plan.spec.scope.companies}
                             state = self._save_run(state, fingerprints={c: v['evaluated_material_sha256'] for c, v in commits.items() if v})
@@ -507,7 +597,9 @@ class UnifiedResearch:
                         if state.get('node_gap'):
                             needs = [state['node_gap']['need']]
                         if not needs:
-                            limited = any(e["status"] != "MET" for row in state["company_results"] for e in self._company_evaluations(row, 'requirements'))
+                            limited = any(row["status"] == 'CONTEXT_INSUFFICIENT' or any(
+                                e["status"] != "MET" for e in self._company_evaluations(row, 'requirements'))
+                                for row in state['company_results'])
                             return self._finish_run(state,"LIMITED_READY_FOR_WRITER" if limited else "READY_FOR_WRITER",
                                 "NO_ACTIONABLE_GAP" if limited else "ANSWER_REQUIREMENTS_MET")
                         control.check_time()

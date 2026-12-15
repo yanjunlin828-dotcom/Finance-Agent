@@ -35,8 +35,14 @@ def write_json(path: Path, payload: object) -> None:
         stream.write(serialized)
 
 
+def filing_versions(root, entry):
+    snapshot = entry['snapshot']
+    files = [entry['manifest']['local_path'], snapshot['pages_path'], snapshot['snapshot_manifest_path']]
+    return tuple((s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino) for s in ((root / p).stat() for p in files))
+
+
 @lru_cache(maxsize=16)
-def _retained_pages(root: Path, snapshot_json: str, manifest_json: str) -> tuple[DocumentPage, ...]:
+def _retained_pages(root: Path, snapshot_json: str, manifest_json: str, versions) -> tuple[DocumentPage, ...]:
     # DocumentPage is frozen. Only content returned by the existing PDF and
     # page snapshot gate may enter the process-local version cache.
     return tuple(load_verified_pages(root, json.loads(snapshot_json), json.loads(manifest_json)))
@@ -64,7 +70,7 @@ class ResearchCorpus:
                 raise ValueError("文档重复或披露日缺失")
             if retain_verified_pages:
                 pages = _retained_pages(root, json.dumps(entry["snapshot"], sort_keys=True),
-                                        json.dumps(entry["manifest"], sort_keys=True))
+                                        json.dumps(entry["manifest"], sort_keys=True), filing_versions(root, entry))
             else:
                 pages = load_verified_pages(root, entry["snapshot"], entry["manifest"])
             by_number = {p.pdf_page: p for p in pages}

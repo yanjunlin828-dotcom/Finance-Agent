@@ -8,13 +8,13 @@ import re
 from finresearch.contracts.context_author import ExplanationObligation
 from finresearch.contracts.metrics import stable_sha256
 from finresearch.workflow.evidence.context_evidence import ref_key
-from finresearch.workflow.analysis.context_fulfillment import accepted_closure, missing_calculation_inputs
+from finresearch.workflow.analysis.context_fulfillment import accepted_closure, missing_calculation_inputs, noncomparable_reads
 from finresearch.workflow.writing.quality_article_validation import _predicate_denied
 
 VERSION = 'context-author-explanations-1'
 
 
-def build_explanations(units, claims, records, relations, bindings):
+def build_explanations(units, claims, records, relations, bindings, contexts=None):
     from finresearch.contracts.quality_v1 import RecordVersionQuality
     from finresearch.workflow.writing.final_packets import number_label
     qualifiers, explanations = {}, []
@@ -24,8 +24,10 @@ def build_explanations(units, claims, records, relations, bindings):
             owner.mandatory and owner.parent_requirement_id == unit.parent_requirement_id
             and (owner.item_id is None or owner.item_id == unit.item_id) for owner in c.bindings)}
         matched = {}
+        limits = noncomparable_reads(unit, records, contexts[unit.company_id]) if contexts else {}
         for handle in unit.claim_handles:
-            for key, record in accepted_closure((claims[handle]['claim_ref'],), records, relations).items():
+            reached = accepted_closure((claims[handle]['claim_ref'],), records, relations)
+            for key, record in (reached | limits).items():
                 p = record['payload']
                 if (p['kind'] == 'CALCULATION' and p['slot'] in required
                         and p['calculation']['status'] in binding.compiled.completion_rules.noncomparable_statuses
@@ -42,7 +44,7 @@ def build_explanations(units, claims, records, relations, bindings):
             label = number_label(RecordVersionQuality.model_validate(record)).rstrip('：')
             q = {'requirement': {'reason_code': 'SOURCE_BOUNDARY',
                     'detail': label + '不计算常规数值；' + '；'.join(dict.fromkeys(e for r in reasons for e in r['errors'])),
-                    'refs': [record['ref']]}, 'applies_to_refs': [record['ref']],
+                    'refs': [record['ref']]}, 'applies_to_refs': [] if key in limits else [record['ref']],
                 'item_ids': [unit.item_id], 'company_ids': [unit.company_id], 'mandatory': True, 'local_only': True}
             qid = 'qual-' + stable_sha256(q)[:32]
             qualifiers[qid] = {'qualifier_id': qid, **q}

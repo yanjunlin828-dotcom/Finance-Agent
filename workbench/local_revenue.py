@@ -6,16 +6,12 @@ from types import SimpleNamespace
 from finresearch.contracts.metrics import stable_sha256
 from finresearch.contracts.planning_tree import QUESTION_TREE_V1
 from finresearch.contracts.research_v2 import FinancialScope
-from finresearch.interface.http import run_path
 from finresearch.retrieval.corpus import ResearchCorpus
-from finresearch.storage.local_paths import io_path
-from finresearch.storage.session_store import UnsafeResume
 from finresearch.workflow.orchestration.context_profiles import REVIEWED_CONTEXT_PROFILE
 from finresearch.workflow.orchestration.material_verification import excerpt, read_mapped_metric
-from finresearch.workflow.orchestration.session_executor import atomic_artifact, json_text
 from finresearch.workflow.orchestration.unified_inputs import UnifiedInputs
 
-from .archive import read, within, run_title
+from .archive import run_title
 
 
 def matches_request(body, company):
@@ -42,7 +38,8 @@ def resolve(root, body, registered_years):
     # The existing catalog API takes the registered protocol horizon. Below, the
     # selected document year and observation year must both equal this request.
     scope = FinancialScope(companies=(company,), fiscal_years=tuple(registered_years), as_of=body['asOf'])
-    inputs = UnifiedInputs(root, context_profile=REVIEWED_CONTEXT_PROFILE, planning_ingress=QUESTION_TREE_V1)
+    inputs = UnifiedInputs(root, context_profile=REVIEWED_CONTEXT_PROFILE, planning_ingress=QUESTION_TREE_V1,
+                           local_companies=[company])
     catalog = inputs.planning_catalog(scope)
     documents = [doc for doc in catalog.documents if doc.reporting_year == year]
     document, = documents
@@ -81,49 +78,6 @@ def resolve(root, body, registered_years):
             'observationId': proof['observation_id'], 'sourceLockSha256': stable_sha256(inputs.lock)}
 
 
-def _path(root, name):
-    return io_path(root) / 'storage/workbench_local_revenue' / (name + '.json')
-
-
-def store_result(root, name, body, fact):
-    data = {'kind': 'LOCAL_ANNUAL_REVENUE_1', 'runId': name,
-            'requestSha256': stable_sha256(body), 'fact': fact}
-    atomic_artifact(_path(root, name), json_text({'sha256': stable_sha256(data), 'result': data}))
-
-
-def read_result(root, name, body=None):
-    if not re.fullmatch('research-[a-f0-9]{32}', name):
-        return None
-    path = _path(root, name)
-    if not path.is_file():
-        return None
-    if not within(path.parent, path) or run_path(root, name).exists():
-        raise UnsafeResume('Local revenue result conflicts with another task location')
-    archived = read(path)
-    data = archived['result']
-    body = body if body is not None else read(io_path(root) / 'storage/workbench_submissions' / (name + '.json'))
-    if (archived['sha256'] != stable_sha256(data) or data['kind'] != 'LOCAL_ANNUAL_REVENUE_1'
-            or data['runId'] != name or data['requestSha256'] != stable_sha256(body)
-            or body['submissionId'] != name.removeprefix('research-') or body['mode'] != 'exchange'
-            or body['sourceMode'] != 'local' or len(body['companies']) != 1 or len(body['years']) != 1
-            or (data['fact'] is not None and data['fact']['year'] != body['years'][0])):
-        raise UnsafeResume('Local revenue result differs from its authorized submission')
-    return body, data
-
-
-def list_results(root):
-    parent = _path(root, '').parent
-    rows = []
-    for file in parent.glob('research-*.json'):
-        try:
-            item = read_result(root, file.stem)
-            if item is not None:
-                rows.append({'id': file.stem, 'title': item[0]['question']})
-        except (OSError, KeyError, TypeError, ValueError, UnsafeResume):
-            continue
-    return sorted(rows, key=lambda row: row['id'], reverse=True)
-
-
 def publication(name, body, fact):
     if fact is None:
         raise FileNotFoundError(name)
@@ -131,8 +85,9 @@ def publication(name, body, fact):
     text = (f'{year} 年度合并营业收入为 {Decimal(fact["value"]):,.2f} 元。'
             f'取自《{fact["title"]}》{fact["table"]}的「{year}年度」列和「{fact["row"]}」行。')
     citation = {'number': 1, 'kind': 'EVIDENCE', 'inputs': [], 'regions': [{
-        'document': region['document_id'], 'page': region['pdf_page'], 'firstLine': region['line_start'],
-        'lastLine': region['line_end'], 'text': region['text']}]}
+        'document': region['document_id'], 'title': fact['title'], 'page': region['pdf_page'],
+        'firstLine': region['line_start'],
+        'lastLine': region['line_end'], 'text': region['text'], 'documentSha256': region.get('document_sha256')}]}
     return {'runId': name, 'runTitle': run_title(name, body['question']), 'title': f'{year} 年度合并营业收入',
             'question': body['question'], 'scope': {k: body[k] for k in ('companies', 'years', 'asOf')},
             'status': '已发布', 'localRevenue': True, 'limitations': [], 'calculations': [],

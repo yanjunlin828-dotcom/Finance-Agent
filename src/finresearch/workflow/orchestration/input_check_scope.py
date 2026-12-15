@@ -39,6 +39,8 @@ class _StaticInputs:
         self.root = None
         self.handles = {}
         self.digests = {}
+        self.readiness = None
+        self.writer_projection = None
         self.disabled = False
 
     def close(self):
@@ -46,6 +48,9 @@ class _StaticInputs:
             handle.Close()
         self.handles.clear()
         self.digests.clear()
+        self.readiness = None
+        self.writer_projection = None
+        self.root = None
 
     def _pin_path(self, path, *, directory):
         if path in self.handles:
@@ -71,6 +76,15 @@ class _StaticInputs:
         """Keep ordinary checks if the exact root, volume, or paths cannot be pinned."""
         if self.disabled or self.root is not None and root != self.root:
             return locks
+        # Verified entries retain a write-denying handle and all ancestors
+        # until the operation ends or external IO releases them. Do not rebuild
+        # hundreds of Path objects just to discover the same handles again.
+        requested = locks
+        if self.digests:
+            locks = {name: digest for name, digest in locks.items()
+                     if name not in self.digests or self.digests[name] != digest}
+            if not locks:
+                return locks
         try:
             import pywintypes
             import win32api
@@ -99,9 +113,8 @@ class _StaticInputs:
         except (OSError, pywintypes.error):
             self.close()
             self.disabled = True
-            return locks
-        return {name: digest for name, digest in locks.items()
-                if self.digests.get(name) != digest}
+            return requested  # Previously verified files are no longer pinned.
+        return locks
 
     def verified(self, root, checked):
         if self.disabled or root != self.root:
@@ -113,7 +126,7 @@ class _StaticInputs:
 @contextmanager
 def static_input_scope():
     """Scope to local open/advance work, never the external provider call."""
-    if os.name != "nt":
+    if os.name != "nt" or _current.get() is not None:
         yield
         return
     state = _StaticInputs()
@@ -122,6 +135,13 @@ def static_input_scope():
         yield
     finally:
         _current.reset(token)
+        state.close()
+
+
+def release_static_inputs():
+    """Do not carry pinned files or prior verifications across external I/O."""
+    state = _current.get()
+    if state is not None:
         state.close()
 
 
