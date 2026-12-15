@@ -136,9 +136,18 @@ def collect(book,node,action,reader):
           and ('ts_code' not in params or row.get('ts_code')==params['ts_code'])
           and (api!='yc_cb' or str(row.get('curve_type'))=='0' and row.get('curve_term')==years)]
     entries=observations(rows,period,cutoff,study['historical'])
+    # Only shorten the optional macro backdrop for a short rate question.
+    # Keep the full permitted interval available for an explicit follow-up.
+    timing=study['time']
+    recent=(2 if published_history and timing.get('macroStart') and timing.get('implicit')
+            and not {'start','end','start_m','end_m'}.intersection(action)
+            and (date.fromisoformat(timing['end'])-date.fromisoformat(timing['start'])).days<=32
+            and not re.search('长期|逐月|连续|半年|季度|全年|各月|历史区间',question) else None)
+    if recent and entries:
+        entries=entries[-recent:]
     if published_history and not entries:
         from .releases import available
-        releases,issues=available(reader,node,api,low,high,cutoff)
+        releases,issues=available(reader,node,api,low,high,cutoff,recent=recent)
         if not releases:
             return [],issues
     else:

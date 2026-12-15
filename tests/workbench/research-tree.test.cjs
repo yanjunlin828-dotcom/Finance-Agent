@@ -152,6 +152,14 @@ test('a spent follow-up without new evidence stays visible and limited', () => {
   assert.equal(views.get(key('b')).related.length,0);
 });
 
+test('limited branches show the local reason without changing legacy statuses',()=>{
+  const v={...version,status:'LIMITED',statusLabel:'引用未核准',hasConclusion:false,conclusion:'引用不匹配'};
+  const graph=describe(plan,{nodeBoard:{versions:[v],supplements:[]}});
+  const shown=window.ResearchTree.questionsOnly(graph,new Map([['a','已找到原文。']]),true);
+  assert.deepEqual(shown.views.get(key('a')).status,['limited','引用未核准']);
+  assert.equal(shown.views.get(key('a')).latest[0].conclusion,'引用不匹配');
+});
+
 test('a no-hit receipt closes the earlier gap without requiring a new source version', () => {
   const row = {itemId:'sales',companyId:'X',nodeId:'a',sourceNodeId:'a',actionId:'find',purpose:'核对',
     status:'NO_HIT',noNewEvidence:true,previousProofId:version.proofId,ancestorIds:['r'],children:[]};

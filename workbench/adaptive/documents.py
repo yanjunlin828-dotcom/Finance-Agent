@@ -166,10 +166,14 @@ def snippets(doc,pages,keywords,*,products=False):
                     field='normalized_text',unit='',row=page,value=selected,versionDate=doc['published_on'][:10],
                     sha256=doc['sha256'],lines=[start,end],url=doc.get('source_url',''),obtained=doc.get('obtained'))
     if products:
+        from .product_tables import group_windows
         records={(doc_id,p):SimpleNamespace(normalized_text=text) for p,text in pages.items()}
         windows=product_windows(records,doc_id)
         if windows:
             return [proof(w['pdf_page'],w['line_start'],w['line_end'],'分产品收入表') for w in windows]
+        grouped=[proof(*w) for w in group_windows(pages,int(year))]
+        if grouped:
+            return grouped
     ranked=[]
     topic={'主营业务','主要产品','主营产品','主要业务','业务概况','经营范围','公司业务'}
     narrative=bool(topic.intersection(keywords)) and not products
@@ -221,7 +225,7 @@ def document(reader,desk,node,action,company):
         reader.filings=desk._filings()
     entries=reader.filings
     saved=[e for e in filings.available(desk.root,study['asOf']) if e['id']==code
-           and (study['sourceMode']=='local' or e['checkedThrough']==study['asOf'])]
+           and (study['sourceMode']=='local' or e['checkedThrough']>=study['asOf'])]
     def eligible(e):
         doc=e['manifest']
         return (e['status']=='READY' and doc['ts_code']==code and doc.get('published_on')
@@ -300,29 +304,28 @@ def product_cells(parts,year):
     return (units[0],labels) if labels else None
 
 
-def reconcile(state):
+def reconcile(state,*,requested_periods=()):
     """Keep both independently dated inputs. Only an exact same-scope cell can corroborate a value."""
     from decimal import Decimal
     from finresearch.contracts.derived_amounts import parse_cny_cell, standardize_cny
     from .actions import remember, compare
+    from .product_tables import columns
     proofs=state['proofs']
     regions={}
     for rid,p in proofs.items():
-        if p['api']=='filing' and p['label']=='分产品收入表':
-            regions.setdefault((p['company'],p['period'],p['sha256']),[]).append(rid)
-    for (company,period,_),refs in regions.items():
+        if p['api']=='filing' and p['label'] in ('分产品收入表','分产品收入对照表','分产品成本表'):
+            regions.setdefault((p['company'],p['period'],p['sha256'],p['label']),[]).append(rid)
+    for (company,report,_,kind),refs in regions.items():
         refs.sort(key=lambda k:(proofs[k]['row'],proofs[k]['lines'][0]))
         parts=[proofs[k]['value'] for k in refs]
-        cells=product_cells(parts,int(period[:4]))
-        if not cells:
-            continue
-        unit,table=cells
         updated=set()
-        for (label,year),(index,offset,number) in table.items():
-            if (str(year)!=period[:4] or label.endswith(('合计','小计','总计')) or label in ('产品','其他业务')
+        for label,year,field,unit,index,offset,number in columns(parts,int(report[:4]),kind,product_cells):
+            period=str(year)+'1231'
+            if ((period!=report and (company,period) not in requested_periods)
+                    or label.endswith(('合计','小计','总计')) or label in ('产品','其他业务')
                     or parts[index][offset:offset+len(number)]!=number):
                 continue
-            matches=[p for p in proofs.values() if p['api'] in ('fina_mainbz','filing_cell') and p['field']=='bz_sales'
+            matches=[p for p in proofs.values() if p['api'] in ('fina_mainbz','filing_cell') and p['field']==field
                      and p['company']==company and p['period']==period and p['category']=='P'
                      and p['group']=='明细' and canonical(label)==canonical(p['item'])]
             try:
@@ -334,8 +337,8 @@ def reconcile(state):
                       amount=number,unit=unit,regions=refs)
             if not matches or any(p['api']=='filing_cell' for p in matches):
                 # A dated annual report can supply the number even without an API observation.
-                proof=dict(api='filing_cell',field='bz_sales',company=company,period=period,item=label,
-                           label='主营收入',group='明细',category='P',value=format(value,'f'),unit='元',
+                proof=dict(api='filing_cell',field=field,company=company,period=period,item=label,
+                           label='主营收入' if field=='bz_sales' else '主营成本',group='明细',category='P',value=format(value,'f'),unit='元',
                            publisher='年报分产品表',cell=cell,sha256=loc['sha256'],versionDate=loc['versionDate'],
                            url=loc.get('url',''),obtained=loc.get('obtained'),document=loc['document'])
                 for node in loc['nodes']:

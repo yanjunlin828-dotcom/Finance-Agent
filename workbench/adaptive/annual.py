@@ -104,7 +104,7 @@ def checked_cells(reader,company,period,fields,observations=()):
     if not hasattr(reader,'library'):
         reader.library=list(filings.available(root,book.study['asOf']))
     years=book.study['time']['fiscalYears']
-    entries=[e for e in reader.library if e['id']==company and e['checkedThrough']==book.study['asOf']
+    entries=[e for e in reader.library if e['id']==company and e['checkedThrough']>=book.study['asOf']
              and e['year'] in {int(period[:4]),int(period[:4])+1} and e['year']<=max(years)]
     result=[]
     for entry in sorted(entries,key=lambda e:(e['year'],e['manifest']['published_on']),reverse=True):

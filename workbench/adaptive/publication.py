@@ -2,9 +2,11 @@
 from decimal import Decimal
 import re
 from .actions import limitations, peer_cells
+from .signals import tenor_years
+from .writing_checks import (
+    MOVE, SLOT, causal_sources, check_attached_moves, checked_curve, checked_rates, source_value,
+)
 
-SLOT = re.compile(r'\{\{?(S\d+)\}\}?')
-CAUSE = re.compile('主要由|原因是|得益于|受益于|归因于|源于|导致|推动了|带动了|由于')
 DIRECT_MEASURES = {
     'n_income_attr_p': '归母净利润|归属于上市公司股东的净利润',
     'n_income': '合并净利润',
@@ -18,6 +20,11 @@ def matches_measure(text,facts,companies):
     named={c['code'] for c in companies if c['name'] in text or c['code'] in text}
     for slot in SLOT.finditer(text):
         p=facts[slot[1]]
+        if years:=tenor_years(p):
+            prefix=re.split(r'[，；。]',text[:slot.start()])[-1]
+            labels=re.findall(r'(?<!\d)(\d{1,2})\s*年期',prefix)
+            if len(labels)==1 and int(labels[0])!=years:
+                return False
         if p['field'] not in DIRECT_MEASURES:
             continue
         if len(named)==1 and p['company'] not in named and any(c['code']==p['company'] for c in companies):
@@ -56,35 +63,32 @@ def product_ranking(text,known,facts):
     return result or known
 
 
-def sentence_refs(text,refs,facts):
+def sentence_refs(text,refs,facts,*,reject=lambda rule:None,adopted='',individual=False):
     """Attach the cited cells to their own sentence, keeping explanatory sources separate."""
     slots=SLOT.findall(text)
     if slots and re.search('国内金价|国内黄金|上金所',text) and not re.search('国际|境外|美元|离岸|外盘',text):
         if any(facts[r]['api']=='fx_daily' or facts[r].get('fxComparison') and facts[r]['field']!='domestic_change'
                for r in slots):
-            return None
+            return reject('wrong_gold_market')
     if slots and re.search('含息回报|持有回报|持有收益',text) and not re.search('报价|复权|送转前',text):
         if any(facts[r].get('bondCode') for r in slots):
-            return None
+            return reject('bond_quote_as_return')
         if all(facts[r]['field'] in ('price_return','adjusted_return','quote_return') for r in slots):
-            return None
+            return reject('price_as_total_return')
     known=[r for r in refs if isinstance(r,str) and r in facts and not facts[r].get('disputed')]
     if known and all(facts[r].get('kind') in ('业绩预告','业绩快报') for r in known):
         if re.search('最终确认|实绩为|实际实现|经审计确认',text):
-            return None
-    # A reason for lower confidence describes evidence coverage, not a market driver.
-    claim=re.sub(r'^由于(?:缺少|缺乏|未取得|没有)[^，。]{0,40}(?:数据|证据|资料|原文)，(?=[^。]*(?:信心有限|难以|不宜|无法))','',text)
-    if CAUSE.search(claim) and not re.search('不能|无法|尚难|不足以|不代表',text):
-        # A number, unit heading or table alone cannot explain the cause of a change.
-        narrative=[r for r in known if facts[r]['api'] in ('web','filing','material_text')
-            and facts[r]['label']!='分产品收入表' and re.search(r'[\u4e00-\u9fff]{6}',facts[r]['value'])
-            and not re.fullmatch(r'\s*(?:金额)?单位\s*[:：].{0,40}',facts[r]['value'])]
-        if not narrative:
-            return None
+            return reject('forecast_as_actual')
+    narrative=causal_sources(text,known,facts,adopted)
+    if narrative is None:
+        return reject('cause_without_source')
+    if narrative:
         return list(dict.fromkeys(slots+narrative))
     if not slots and re.search('最大产品|收入最高|收入最大|主要增长来源|贡献最大|增量最大',text):
         return product_ranking(text,known,facts)
-    return list(dict.fromkeys(slots or known))
+    # A single new claim may mention a common value once but compare several rows.
+    # Legacy paragraph references are shared across sentences, so prefer their slots.
+    return list(dict.fromkeys(slots+known if individual else slots or known))
 
 
 def executed_functions(state):
@@ -149,6 +153,9 @@ def next_step(study,nodes):
 
 def publish(name, study, state, packet):
     facts, nodes = state['proofs'], state['nodes']
+    edits=[]
+    if state.get('history'):
+        state['history'][-1]['edits']=edits
     limits, blocks, citations, numbers = [], [], [], {}
     subjects = state['resolution']
     programs = executed_functions(state)
@@ -175,11 +182,11 @@ def publish(name, study, state, packet):
         citations.append(entry)
         entry['inputs'] = {label:cite(ref) for label,ref in proof.get('inputs',{}).items()}
         if (check:=proof.get('cell') or proof.get('crosscheck')) and check.get('regions'):
-            entry['verification']={k:cite(k) for k in check['regions']}
+            entry['verification']={k:cite(k) for k in check['regions'] if k in facts}
         return number
 
-    def sentence(text, refs, node):
-        raw = SLOT.sub('',text)
+    def sentence(text, refs, node, reject=lambda rule:None, kind=None, prior=None):
+        raw = SLOT.sub('',check_attached_moves(text,state) if '基点' in text else text)
         # Reject made-up amounts locally. Keep other paragraphs and the original writer receipt.
         allowed = re.sub(r'(?<!\d)20\d{2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2}(?!\d)', '', raw)
         def month_range(match):
@@ -206,35 +213,67 @@ def publish(name, study, state, packet):
             allowed = re.sub(r'(?<!\d)'+re.escape(symbol)+r'(?!\d|\s*(?:万元|亿元|元|%))','',allowed)
         for code in {p['bondCode'] for p in facts.values() if p.get('bondCode')}:
             allowed=allowed.replace(code,'')
-        for token in re.findall(r'Au99\.99|\d{1,2}\s*年期',allowed,re.I):
-            if any(token.replace(' ','').lower() in p['company'].replace(' ','').lower() for p in facts.values()):
-                allowed=allowed.replace(token,'')
+        if any('au99.99' in p['company'].lower() for p in facts.values()):
+            allowed=re.sub(r'Au99\.99','',allowed,flags=re.I)
+        if '年期' in allowed:
+            tenors={tenor_years(p) for p in facts.values() if not p.get('disputed')}
+            allowed=re.sub(r'(?<![\d.])(\d{1,2})\s*年期',
+                           lambda m:'' if int(m[1]) in tenors else m[0],allowed)
         if any(p.get('field')=='benchmark' for p in facts.values()):
             allowed=re.sub(r'沪深\s*300(?!\d)','沪深指数',allowed)
         slots = SLOT.findall(text)
-        if any(k not in facts or facts[k].get('disputed') for k in slots) or re.search(r'\d|\{S',allowed):
-            return False
+        if any(k not in facts or facts[k].get('disputed') for k in slots):
+            return reject('unavailable_evidence')
+        if re.search(r'\}\s*(?:万?亿?元|万元|美元|人民币|[%％]|个百分点|个基点)',text):
+            return reject('wrong_unit')
         if slots and not matches_measure(text,facts,subjects['companies']):
-            return False
+            return reject('wrong_measure_or_issuer')
         for year,rid in re.findall(r'(20\d\d)\s*年[^，。；{}从由\d]{0,16}\{(S\d+)\}', text):
             if year not in facts[rid]['period'] and facts[rid]['api'] not in ('web','filing','material_text'):
-                return False
+                return reject('wrong_period')
         if node and node not in nodes:
-            return False
+            return reject('unknown_node')
+        if kind:
+            if node not in nodes:
+                return reject('unknown_node')
+            selected=nodes[node]['adopted']
+            if kind=='fact' and not selected:
+                selected=nodes[node]['refs']
+            if any(r not in selected for r in slots+refs):
+                return reject('unadopted_reference')
+            if kind in ('inference','scenario') and not (slots or refs):
+                return reject('missing_reference')
+            if kind=='hypothesis' and not (slots or refs) and not re.search('无法验证|尚待验证|有待核实',text):
+                return reject('missing_reference')
         if node in nodes:
             target=nodes[node]
             owned=set(target['refs']+target.get('inherited',[]))|peer_cells(state,node)
             if not owned.issuperset(slots):
-                return False
+                return reject('outside_node')
             refs=[r for r in refs if isinstance(r,str) and r in owned]
-        refs=sentence_refs(text,refs,facts)
-        if refs is None or not refs and not re.search('无法|缺|不足|没有|未能|尚未|不能|未取|暂无|不明|未披露',text):
+        if not slots and ('基点' in text or '利差' in text and '由于' in text):
+            visible=list(dict.fromkeys(r for r in refs if isinstance(r,str) and r in facts and not facts[r].get('disputed')))
+            if checked:=checked_curve(text,state,visible,prior):
+                return text,[cite(r) for r in checked]
+        if re.search(r'\d|\{S',allowed):
+            return reject('literal_number')
+        accepted=nodes.get(node,{}).get('conclusion','')
+        refs=sentence_refs(text,refs,facts,reject=reject,adopted=accepted,individual=bool(kind))
+        if refs is None:
             return False
+        if not checked_rates(text,refs,facts):
+            return reject('unverified_rate')
+        if not refs and not re.search('无法|缺|不足|没有|未能|尚未|不能|未取|暂无|不明|未披露|若有[^，]{1,32}，才能|仅基于[^，]{1,32}，不代表',text):
+            return reject('missing_reference')
         if refs and not re.search('预告|预计|预期|预测|快报|初步|尚未|无法',text):
             kinds={facts[r].get('kind') for r in refs}
             if kinds=={'业绩预告'} or kinds=={'业绩快报'}:
                 text='据公司'+next(iter(kinds))+'，'+text
-        text = SLOT.sub(lambda match:facts[match[1]]['display'], text)
+        values=[source_value(text,m,facts[m[1]]) for m in SLOT.finditer(text)]
+        if any(v is None for v in values):
+            return reject('text_as_number')
+        rendered=iter(values)
+        text=SLOT.sub(lambda m:next(rendered),text)
         return text,[cite(k) for k in refs]
 
     # A writer may omit the references on its opening outlook or reversal condition.
@@ -263,32 +302,59 @@ def publish(name, study, state, packet):
             recovered.add((root,pattern))
             return ''.join(v for v,_ in accepted),list(dict.fromkeys(i for _,ids in accepted for i in ids))
 
-    def add(text,refs,node):
+    caveats=set()
+    def add(text,refs,node,*,claims=None):
         nonlocal skipped
         parts,spans=[],[]
         written=False
         offset=0
-        for part in re.split(r'(?<=[。！？])',text):
-            if not part.strip():
-                continue
-            result=sentence(part,refs,node)
+        def sentences():
+            nonlocal skipped
+            for item in claims if claims is not None else [dict(text=text,refs=refs)]:
+                if (not isinstance(item,dict) or not isinstance(item.get('text'),str)
+                        or not isinstance(item.get('refs',[]),list) or not item['text'].strip()):
+                    skipped+=1
+                    continue
+                kind=(item.get('kind') or 'fact') if claims is not None else None
+                value=item['text'].strip()
+                if '```' in value and any(p['code'] in value for p in programs) and not SLOT.search(value):
+                    skipped+=1
+                    continue
+                for part in re.split(r'(?<=[。！？])',value):
+                    if part.strip():
+                        yield part,item.get('refs',[]),kind
+
+        prior=None
+        for number,(part,ids,kind) in enumerate(sentences(),1):
+            reasons=[]
+            result=sentence(part,ids,node,reasons.append,kind,prior)
+            prior=SLOT.findall(part) if result else None
+            if not result:
+                edits.append(dict(node=node,sentence=number,rule=reasons[0] if reasons else 'unsupported_claim'))
             if result:
                 written=True
-            elif not refs:
+            elif not ids:
                 result=adopted_outlook(part,node)
             pairs=[result] if result else []
             if not result:
                 skipped+=1
                 # Recover independent, explicitly sourced clauses. Never infer missing figures.
-                if '；' in part:
+                if '；' in part or MOVE.search(part):
                     for clause in part.split('；'):
-                        if not SLOT.search(clause):
+                        if not clause.strip() or not (SLOT.search(clause) or ids):
                             continue
-                        checked=sentence(clause.rstrip('。')+'。',refs,node)
+                        safe=clause.rstrip('。')+'。'
+                        checked=sentence(safe,ids,node,kind=kind)
+                        if not checked and SLOT.search(safe) and MOVE.search(safe):
+                            checked=sentence(MOVE.sub('',safe),ids,node,kind=kind)
                         if checked:
                             written=True
                             pairs.append(checked)
             for value,nums in pairs:
+                if kind=='limit' or not nums:
+                    if value in caveats:
+                        continue
+                    caveats.add(value)
                 parts.append(value)
                 spans.append(dict(display_start=offset,display_end=offset+len(value),
                                   citation_numbers=nums,display_citation_numbers=nums))
@@ -300,21 +366,22 @@ def publish(name, study, state, packet):
 
     writer_count = skipped = 0
     for paragraph in (packet.get('paragraphs') or [])[:25]:
-        if not isinstance(paragraph,dict) or not isinstance(paragraph.get('text'),str):
+        if not isinstance(paragraph,dict):
             continue
-        text = paragraph['text'].strip()
-        # Keep executable provenance in the rail. Never publish free-form code as financial prose.
-        if '```' in text and any(p['code'] in text for p in programs) and not SLOT.search(text):
-            continue
-        if text and isinstance(paragraph.get('refs',[]),list):
-            if add(text,paragraph.get('refs') or [],str(paragraph.get('node',''))):
-                writer_count+=1
-        else:
+        claims=paragraph.get('claims')
+        if claims is not None and (not isinstance(claims,list) or not claims):
             skipped+=1
+            continue
+        if add(paragraph.get('text'),paragraph.get('refs',[]),str(paragraph.get('node','')),claims=claims):
+            writer_count+=1
     # Keep an accepted explanation when the writer omitted that topic or its only sentence
     # failed. Run it through the same checks. It is never counted as a writer paragraph.
     covered_nodes={b['node'] for b in blocks if any(s['citation_numbers'] for s in b['spans'])}
     if writer_count:
+        # A parent paragraph often carries the actual evidence for a whole
+        # subquestion. Do not append its raw companion columns as a second article.
+        covered_nodes.update(key for key,n in nodes.items() if n.get('parent') and
+                             any(r in numbers for r in n.get('adopted',[])))
         for node,data in nodes.items():
             adopted=data.get('adopted',[])
             if (node not in covered_nodes and data.get('conclusion') and adopted
@@ -378,9 +445,9 @@ def publish(name, study, state, packet):
         if not blocks:
             for metric in sector.get('metrics',{}).values():
                 m=metric['refs']
-                if m:
+                if m and all(r in facts for r in m.values()):
                     add(metric['label']+'，两期可比{'+m['count']+'}，合计从{'+m['before']+'}变为{'+m['after']+'}。',[],facts[m['count']]['nodes'][0])
-        sample['links']={rid:cite(rid) for r in sector['candidates'] for cells in r.get('cells',{}).values() for rid in cells.values()}
+        sample['links']={rid:cite(rid) for r in sector['candidates'] for cells in r.get('cells',{}).values() for rid in cells.values() if rid in facts}
     if not blocks and facts:
         for rid,proof in facts.items():
             if proof['api']=='formula' and proof['company']=='用户给定情景':

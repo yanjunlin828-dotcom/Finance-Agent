@@ -7,6 +7,7 @@ import re
 from .market import REASONS
 
 REASONS.update(NO_ROW='没有匹配的记录，请检查文件、行范围和关键词',
+               EMPTY_TABLE='所附表格只有表头，没有可供核对的数据行',
                BAD_TABLE='表头重复、列数不一致或表格格式无法识别',
                TOO_MANY_CELLS='选中的数据过多，请缩小行范围或指定列')
 LIMIT=256*1024
@@ -75,7 +76,10 @@ def source(book,action):
             columns=action.get('columns',headers)
             if not isinstance(columns,list) or not columns or any(c not in headers for c in columns):
                 raise ValueError('BAD_QUERY')
+            has_data=False
             for row in records:
+                if any(v.strip() for v in row):
+                    has_data=True
                 if not row or not matches(' '.join(row),records.line_num):
                     continue
                 if len(row)!=len(headers):
@@ -83,6 +87,8 @@ def source(book,action):
                 proofs.extend(cells(base,headers,row,records.line_num,columns))
                 if len(proofs)>80:
                     raise ValueError('TOO_MANY_CELLS')
+            if not has_data:
+                raise ValueError('EMPTY_TABLE')
         except csv.Error:
             raise ValueError('BAD_TABLE') from None
     else:

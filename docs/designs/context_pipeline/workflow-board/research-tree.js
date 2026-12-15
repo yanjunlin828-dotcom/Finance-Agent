@@ -113,7 +113,9 @@
         && !replaced.has(row.proofId));
       const states = new Set(latest.map(row => row.status));
       const mixed = latest.length && (latestByCompany.size < companies.length || states.size > 1);
-      const status = mixed ? ['limited','分公司查看'] : nodeStatus[latest[0]?.status]
+      const status = mixed ? ['limited','分公司查看']
+        : latest[0]?.status === 'LIMITED' && latest[0].statusLabel ? ['limited', latest[0].statusLabel]
+        : nodeStatus[latest[0]?.status]
         || (savedSummaries.at(-1)?.status === 'limited' ? nodeStatus.LIMITED : savedSummaries.length ? nodeStatus.ANSWERED : null);
       const request = options.nodeBoard?.pending;
       const pending = request && matches(request) && request.nodeId === id ? request : null;
@@ -176,7 +178,7 @@
       const materialOnly = row.latest?.length && !passage && row.latest.every(v=>v.hasConclusion === false);
       views.set(key,{...row, children, materials, additions,
         status:materialOnly && row.status?.[0]==='ready' ? ['found','已整理资料'] : row.status,
-        latest:row.latest?.map(v=>({...v,conclusion:readerText(!v.hasConclusion && passage || v.conclusion)})),
+        latest:row.latest?.map(v=>({...v,conclusion:readerText(!v.hasConclusion && !v.statusLabel && passage || v.conclusion)})),
         missing:(row.missing || []).map(k => graph.views.get(k))});
     }
     // One primary judgment belongs on the question card, not in a duplicate column.
@@ -495,7 +497,8 @@
           if (!data.latest.length && !entry.reason) context('核对重点',entry.check);
           context('什么会削弱这个解释',entry.weakens);
           if (parent?.entry) {
-            context('与上一级的关系',entry.impact);
+            context(entry.effect?'追问原本要核实什么':'与上一级的关系',entry.impact);
+            context('上一级如何使用了结果',entry.effect);
             const summary=parent.latest.find(row=>row.hasConclusion && row.conclusion);
             if (summary) {
               const result=el('details',null,'material-more');

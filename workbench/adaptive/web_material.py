@@ -153,13 +153,16 @@ def company_links(reader,node,company,words):
     return sorted(found.values(),key=lambda x:-x['score'])
 
 
-def bulletin_matches(reader,node,words,cutoff):
+def bulletin_matches(reader,node,words,cutoff,match='any'):
     """Use the same dated archive as the series reader, including pages already in memory."""
     from .releases import index
     limit=date.fromisoformat(cutoff)
     first=index(reader,node,0)
     def normal(text):
         return re.sub('[—–－]','-',text).replace(' ','')
+    if match not in ('any','all'):
+        raise ValueError('BAD_QUERY')
+    topics={normal(w).lower() for w in words}
     def matches():
         hits=[]
         for links in reader.nbs_pages.values():
@@ -170,11 +173,18 @@ def bulletin_matches(reader,node,words,cutoff):
                 label=normal(title)
                 if not re.match(r'20\d\d年',label):
                     label=str(stamp.year)+'年'+label
-                score=rank([normal(w) for w in words],label)
-                if score:
-                    hits.append(dict(url=url,title=title,published_date=stamp.isoformat(),score=score))
-        return sorted(hits,key=lambda h:(h['score'],h['published_date']),reverse=True)
-    if found:=matches():
+                covered={w for w in topics if w in label.lower()}
+                if covered and (match=='any' or covered==topics):
+                    hits.append(dict(url=url,title=title,published_date=stamp.isoformat(),topics=covered))
+        # Reserve a place for each independent topic before adding older editions.
+        hits.sort(key=lambda h:(len(h['topics']),h['published_date']),reverse=True)
+        firsts,rest,seen=[],[],set()
+        for hit in hits:
+            (firsts if hit['topics']-seen else rest).append(hit)
+            seen.update(hit['topics'])
+        return firsts+rest,seen==topics
+    found,complete=matches()
+    if complete:
         return found
     latest=max(date.fromisoformat(day) for day,_ in first.values())
     age=max(0,(latest.year-limit.year)*12+latest.month-limit.month)
@@ -186,30 +196,55 @@ def bulletin_matches(reader,node,words,cutoff):
         try:
             index(reader,node,page)
         except ValueError as exc:
+            if found and str(exc) in ('LIMIT','RATE_LIMIT','TIMEOUT','NETWORK'):
+                return found
             if str(exc) not in ('NO_VINTAGE','NO_ORIGINAL'):
                 raise
             continue
-        if found:=matches():
+        found,complete=matches()
+        if complete:
             return found
-    return []
+    return found
+
+
+def search_channels(study,state,*,issuer=None):
+    """The exact search channels in this mandate, shared by prompt and executor."""
+    if study['sourceMode']!='public':
+        return {}
+    allowed=study['discovery'].get('publicSources',[])
+    channels={}
+    if 'nbs' in allowed:
+        channels['nbs']='国家统计局发布目录，统计主题短词，无需股票代码'
+    if 'tavily' in allowed and os.getenv('TAVILY_API_KEY'):
+        channels['web']='通用网页，只用原问公开短词或许可主题词，不能发送文件内容'
+    if issuer or state['resolution']['companies'] or state.get('peers'):
+        if 'cninfo' in allowed:
+            channels['cninfo']='公告标题，必须提供已确认的 ts_code'
+        if 'issuer_sites' in allowed:
+            channels['issuer_sites']='公司官网，必须提供已确认的 ts_code'
+    return channels
+
+
+def check_channel(study,state,channel,*,issuer=None):
+    if study['sourceMode']!='public':
+        raise ValueError('LOCAL')
+    if channel not in search_channels(study,state,issuer=issuer):
+        raise ValueError('SEARCH_DISABLED' if channel=='web' else 'UNSUPPORTED_SEARCH')
 
 
 def find(reader,node,company,action):
     study=reader.book.study
     words=keywords(action)
     channel=action.get('channel','issuer_sites')
-    allowed=study['discovery'].get('publicSources',[])
-    if study['sourceMode']!='public':
-        raise ValueError('LOCAL')
-    if channel=='issuer_sites' and channel in allowed:
+    # A convertible can resolve its issuer from cb_basic inside the verified bond path.
+    check_channel(study,reader.state,channel,issuer=company['code']!='公共主题')
+    if channel=='issuer_sites':
         matches=company_links(reader,node,company,words)
-    elif channel=='cninfo' and channel in allowed:
+    elif channel=='cninfo':
         matches=announcements.search(reader,node,company,action,words)
-    elif channel=='nbs' and 'nbs' in allowed:
-        matches=bulletin_matches(reader,node,words,study['asOf'])
+    elif channel=='nbs':
+        matches=bulletin_matches(reader,node,words,study['asOf'],action.get('match','any'))
     elif channel=='web':
-        if 'tavily' not in allowed or not os.getenv('TAVILY_API_KEY'):
-            raise ValueError('SEARCH_DISABLED')
         # Only explicit public terms, never free-form text from fetched documents.
         public_terms={'产品','营收','主营业务','竞争对手','同业','行业','公告','年报','业绩','市场份额',
                       '半导体设备','薄膜沉积','刻蚀','刻蚀设备','清洗设备','技术','竞争格局','现金流','投资者关系'}

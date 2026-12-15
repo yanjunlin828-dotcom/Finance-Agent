@@ -3,7 +3,7 @@ import ast
 from decimal import Decimal
 import operator
 
-VERSION = 'query-expressions-2'
+VERSION = 'query-expressions-3'
 OPS = {ast.Add:operator.add, ast.Sub:operator.sub, ast.Mult:operator.mul, ast.Div:operator.truediv}
 
 
@@ -91,6 +91,18 @@ def calculate(code, inputs, facts):
                 return {(p['company'],p['period'],p['field']) for p in parts if (p.get('group')=='合计')==total}
             if scope(True)!=scope(False):
                 raise ValueError('UNITS')
+    def rate_unit(node,au,bu):
+        # Only directly matched observations can establish a compound unit.
+        if (not au or not isinstance(node.left,ast.Name) or not isinstance(node.right,ast.Name)
+                or any(c in au+bu for c in ('%','/','％'))):
+            raise ValueError('UNITS')
+        left,right=(facts[inputs[v.id]] for v in (node.left,node.right))
+        if (left.get('api')!='material_cell' or right.get('api')!='material_cell'
+                or left.get('item')!=right.get('item') or left['period']!=right['period']
+                or left['period']=='未标日期' or not left.get('item') and left['materialId']!=right['materialId']):
+            raise ValueError('UNITS')
+        return au+'/'+bu
+
     def evaluate(node):
         if isinstance(node, ast.Name) and node.id in inputs:
             used.add(node.id)
@@ -108,9 +120,9 @@ def calculate(code, inputs, facts):
                     raise ValueError('UNITS')
                 unit = au
             elif isinstance(node.op, ast.Div):
-                if b <= 0 or (bu and au != bu):
+                if b <= 0:
                     raise ValueError('BASE')
-                unit = '' if bu else au
+                unit = au if not bu else '' if au==bu else rate_unit(node,au,bu)
             else:
                 if au and bu:
                     raise ValueError('UNITS')

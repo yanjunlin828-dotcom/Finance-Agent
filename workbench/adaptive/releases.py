@@ -34,7 +34,7 @@ def lookup(reader,node,api,month,cutoff):
     year,num=int(month[:4]),int(month[4:])
     # CPI for a month is released after month-end. Do not fetch a later bulletin.
     if api=='cn_cpi' and cutoff[:6]<=month:
-        return None
+        raise ValueError('UNRELEASED')
     topic='居民消费价格' if api=='cn_cpi' else '中国采购经理指数运行情况'
     prefix=f'{year}年{num}月'
     first=index(reader,node,0)
@@ -113,24 +113,35 @@ def bulletin(reader,node,api,month,cutoff):
     return rows
 
 
-def available(reader,node,api,low,high,cutoff):
+def available(reader,node,api,low,high,cutoff,*,recent=None):
     result={}
     year,m=int(low[:4]),int(low[4:])
     while (period:=f'{year}{m:02d}')<=high:
         result[period]=[]
         year,m=year+(m==12),m%12+1
     issues=[]
-    for period in list(result)[-8:][::-1]:
+    not_due=set()
+    for period in reversed(list(result)):
         try:
             result[period]=bulletin(reader,node,api,period,cutoff)
+            if recent and sum(bool(rows) for rows in result.values())>=recent:
+                result={m:rows for m,rows in result.items() if m>=period}
+                break
         except (ValueError,OSError) as exc:
-            if str(exc)=='UNRELEASED' and 'UNRELEASED' not in issues:
-                issues.append('UNRELEASED')
+            if str(exc)=='UNRELEASED':
+                not_due.add(period)
             if str(exc) in ('DENIED','RATE_LIMIT','LIMIT','STOP','TIMEOUT','NO_ORIGINAL'):
                 issues.append(str(exc))
-                break
-    if not any(result.values()):
+                if str(exc)!='NO_ORIGINAL':
+                    break
+    known=[m for m,rows in result.items() if rows]
+    missing=[m for m,rows in result.items() if not rows and m not in not_due]
+    reader.state.setdefault('releaseStatus',{}).setdefault(node,{})[api]=dict(
+        latest=max(known,default=None),notReleased=sorted(not_due),missing=missing)
+    if not known:
+        if not_due and not missing:
+            return [],['UNRELEASED']
         return [],issues or ['NO_VINTAGE']
-    if not all(result.values()):
+    if missing:
         issues.append('INCOMPLETE_RELEASE')
     return [p for group in result.values() for p in group],issues

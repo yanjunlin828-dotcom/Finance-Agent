@@ -71,13 +71,14 @@
     return link;
   }
 
-  function passageSources(block,numbers,trigger) {
+  function passageSources(block,numbers,trigger,sentence) {
+    const selected=sentence ?? -1;
     if (selectedButton) selectedButton.removeAttribute('aria-current');
     selectedButton=trigger;
     trigger.setAttribute('aria-current','true');
     $('evidence').dataset.open='true';
     $('overview').hidden=false;
-    $('evidence-context').textContent='本段依据';
+    $('evidence-context').textContent=selected<0 ? '本段依据' : '本句依据';
     rail.replaceChildren();
     const link=boardLink(block.node);
     if (link) rail.append(link);
@@ -86,9 +87,32 @@
     for (const gap of report.limitations.filter(l=>l.node && l.node===block.node)) {
       rail.append(make('p',gap.text,'source-limit'));
     }
-    listSources(numbers,true);
+    const bySentence=block.spans.map(span=>[...new Set(span.citation_numbers || [])].filter(n=>citations.has(n)));
+    if (bySentence.some(ids=>ids.length && ids.length<numbers.length)) {
+      const filters=make('div',undefined,'sentence-sources');
+      filters.setAttribute('role','group');
+      filters.setAttribute('aria-label','按句查看依据');
+      const characters=[...block.text];
+      function option(index,label,quote) {
+        const control=button(label,()=>passageSources(block,numbers,trigger,index));
+        control.setAttribute('aria-pressed',String(index===selected));
+        if (quote) control.title=quote;
+        filters.append(control);
+      }
+      option(-1,'整段');
+      rail.append(filters);
+      bySentence.forEach((ids,i)=>{
+        if (!ids.length) return;
+        const span=block.spans[i];
+        const quote=characters.slice(span.display_start,span.display_end).join('');
+        option(i,'第 '+(i+1)+' 句',quote);
+        if (selected===i) rail.append(make('p',quote,'source-reason'));
+      });
+    }
+    listSources(selected<0 ? numbers : bySentence[selected],true);
     rail.scrollTop=0;
-    if (mobile.matches) $('evidence-title').focus({preventScroll:true});
+    if (sentence!==undefined) rail.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+    else if (mobile.matches) $('evidence-title').focus({preventScroll:true});
     else trigger.focus({preventScroll:true});
   }
 

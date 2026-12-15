@@ -116,6 +116,74 @@ def curve(facts):
                             '长短端变动幅度不同，期限利差扩大还是缩小？再核对可用的物价或需求信号。')
 
 
+def tenor_years(p):
+    """Identify the tenor on the observation, including a table's row dimension."""
+    if p['api']=='material_cell' and '收益率' in p['field']:
+        term=re.fullmatch(r'(?:期限|年期)\s*(\d{1,2})\s*年(?:期)?',p.get('item',''))
+    elif p['api'] in ('yc_cb','chinabond') or (p['api']=='formula' and p['field']=='yield'):
+        term=re.search(r'(?<!\d)(\d{1,2})\s*年期',p['company'])
+    else:
+        return None
+    return int(term[1]) if term else None
+
+
+def curve_data_only(facts,refs):
+    """Arithmetic on historical yields does not create a new forecasting premise."""
+    pending=list(refs)
+    visited=set()
+    while pending:
+        rid=pending.pop()
+        if rid in visited:
+            continue
+        visited.add(rid)
+        p=facts[rid]
+        if p['api']=='formula' and p.get('inputs'):
+            pending.extend(p['inputs'].values())
+        elif p['api'] in ('yc_cb','chinabond'):
+            continue
+        elif p['api']!='material_cell' or not re.search('收益率|利差',p['field']):
+            return False
+    return True
+
+
+def curve_history(state,visible):
+    """Re-use a single matched pair of historical moves, never a forecast."""
+    terms=state['resolution'].get('rate',{}).get('terms',[])
+    if len(set(terms))<2:
+        return
+    pair=min(terms),max(terms)
+    windows=defaultdict(lambda:defaultdict(list))
+    tables=defaultdict(lambda:defaultdict(lambda:defaultdict(list)))
+    for rid in visible:
+        p=state['proofs'][rid]
+        years=tenor_years(p)
+        if p.get('disputed') or years not in pair:
+            continue
+        if p['api']=='formula' and p['field']=='yield' and p['unit']=='个百分点':
+            windows[p['period']][years].append((Decimal(p['value']),[rid]))
+        if p['api']=='material_cell' and p['unit']=='%':
+            tables[p['materialId'],p['field']][p['period']][years].append(rid)
+    for table in tables.values():
+        if len(table)!=2:
+            continue
+        a,b=table
+        if _period_order(b,a):
+            a,b=b,a
+        if not _period_order(a,b) or any(len(table[t][y])!=1 for t in (a,b) for y in pair):
+            continue
+        for years in pair:
+            refs=[table[t][years][0] for t in (a,b)]
+            before,after=(Decimal(state['proofs'][r]['value']) for r in refs)
+            windows[a+'–'+b][years].append((after-before,refs))
+    matches=[(w,rows) for w,rows in windows.items() if all(len(rows[y])==1 for y in pair)]
+    if len(matches)!=1:
+        return
+    period,rows=matches[0]
+    (a,short),(b,long)=(rows[y][0] for y in pair)
+    return dict(period=period,unit='个百分点',short=dict(years=pair[0],change=str(a),refs=short),
+                long=dict(years=pair[1],change=str(b),refs=long),spreadChange=str(b-a))
+
+
 def record_mix(state,previous_count):
     """Create citable arithmetic once. Each calculation points back to all matched cells."""
     from .actions import remember
@@ -146,8 +214,48 @@ def record_mix(state,previous_count):
             break
 
 
+def contrasts(facts):
+    """Expose opposite directions, never a causal explanation or a proposed question."""
+    tables=defaultdict(lambda:defaultdict(dict))
+    invalid=set()
+    accounts=defaultdict(dict)
+    for rid,p in facts.items():
+        if p['api']=='material_cell' and p.get('item'):
+            key=p['materialId'],p['field'],p['unit']
+            row=tables[key][p['period']]
+            if p['item'] in row or len(p['value'])>40:
+                invalid.add(key)
+                continue
+            row[p['item']]=rid,Decimal(p['value'])
+        if p['api']=='formula' and p.get('formula')=='after - before' and p['field'] in (
+                'n_income_attr_p','n_income','n_cashflow_act'):
+            accounts[p['company'],p['period'],p['unit']][p['field']]=rid,Decimal(p['value'])
+    for key,rows in tables.items():
+        if key in invalid or len(rows)!=2:
+            continue
+        a,b=rows
+        if _period_order(b,a):
+            a,b=b,a
+        if not _period_order(a,b) or rows[a].keys()!=rows[b].keys():
+            continue
+        directions={}
+        for item,(first,x) in rows[a].items():
+            last,y=rows[b][item]
+            if x!=y:
+                directions.setdefault(y>x,[first,last])
+        if len(directions)==2:
+            yield dict(type='groups',driver='diverging',periods=[a,b],
+                       refs=directions[True]+directions[False])
+    for (company,period,_),fields in accounts.items():
+        if cash:=fields.get('n_cashflow_act'):
+            for field in ('n_income_attr_p','n_income'):
+                if field in fields and fields[field][1]*cash[1]<0:
+                    yield dict(type='statements',company=company,driver='diverging',period=period,refs=[fields[field][0],cash[0]])
+
+
 def detect(state,methods):
     fresh={rid for refs in state.get('agenda',{}).get('newEvidence',{}).values() for rid in refs}
+    fresh.difference_update(r for h in state.get('history',[]) for r in h.get('rawFacts',[]))
     if not fresh or 'explain' not in methods:
         return []
     facts={rid:p for rid,p in state['proofs'].items() if not p.get('disputed')}
@@ -156,4 +264,6 @@ def detect(state,methods):
         checks.extend(s for s in state.get('ratioSignals',[]) if set(s['refs'])<=facts.keys())
     if 'curve' in methods:
         checks.extend(curve(facts))
+    covered={r for s in checks for r in s['refs']}
+    checks.extend(s for s in contrasts(facts) if not covered.issuperset(s['refs']))
     return [s for s in checks if fresh.intersection(s['refs'])][:4]

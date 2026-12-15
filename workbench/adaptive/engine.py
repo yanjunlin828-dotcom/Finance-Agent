@@ -232,7 +232,7 @@ class Pipeline:
 
     def finish(self,state,packet):
         start = time.monotonic()
-        report = publish(self.name,self.study,state,packet)
+        report = publish(self.name,self.study,review.writing_snapshot(state,self.study['asOf']),packet)
         report['executionMode'] = self.body['grant']['executionMode']
         state['timing']['publishMs'] = round((time.monotonic()-start)*1000)
         state['timing']['totalMs']=round((time.time()-state['timing']['created'])*1000)
@@ -286,7 +286,8 @@ class Pipeline:
 
     def plan(self,state,config):
         resolution,study=state['resolution'],self.study
-        if study['sourceMode']=='local' and not resolution['companies'] and study['kind']=='DISCOVERY':
+        if (study['sourceMode']=='local' and not resolution['companies'] and study['kind']=='DISCOVERY'
+                and not study.get('materials')):
             resolution['unresolved'].append('本地未收录对应公司或资料')
         for c in resolution['companies']:
             for r in config['companies']:
@@ -297,10 +298,18 @@ class Pipeline:
         self.request(state,'PLANNER')
 
     def request(self, state, role):
-        messages = context(self.study,state,role)
+        if role=='WRITER':
+            for node in state['nodes'].values():
+                if node.get('unreviewed'):
+                    node['issues'].append('UNREVIEWED')
+            messages=context(self.study,review.writing_snapshot(state,self.study['asOf']),role)
+        else:
+            messages=context(self.study,state,role)
         identity = dict(role=role, run=self.name, step=state['round'], mandate=digest(self.config))
         state.update(status='AWAITING_RESPONSE',pending=dict(identity=identity, messages=messages,
                      request_id=digest([identity,messages])))
+        if role=='ANALYSIS':
+            state['pending']['visible']=review.visible_inputs(json.loads(messages[1]['content']))
 
     def book(self, state):
         binding = read_json(self.directory/'subscription/binding.json')
@@ -335,9 +344,12 @@ class Pipeline:
         finish = datetime.fromisoformat(json.loads(row['receipt'])['finished_at_utc'])
         guidance=json.loads(pending['messages'][1]['content'])
         state['history'].append(dict(role=role,id=identifier,parsed=bool(packet),
+                                     visible=pending.get('visible',{}),
                                      methods=list(guidance.get('methods',{})),methodVersion=guidance.get('methodVersion'),
                                      rawFacts=[r for r,p in guidance.get('facts',{}).items() if 'value' in p],
                                      summaryFacts=[r for r,p in guidance.get('facts',{}).items() if 'value' not in p],
+                                     handoffRefs=list(dict.fromkeys(r for rows in guidance.get('childResults',{}).values()
+                                                                  for child in rows for r in child['adopted'])),
                                      childResults={k:[c['node'] for c in v] for k,v in guidance.get('childResults',{}).items()},
                                      signals=[s['driver'] for s in guidance.get('signals',[])],
                                      milliseconds=round((finish-start_time).total_seconds()*1000)))
@@ -349,6 +361,7 @@ class Pipeline:
         if preview and preview.first_card:
             timing['firstPreviewMs']=round((preview.first_card-timing['created'])*1000)
         if role == 'WRITER':
+            state['history'][-1]['decision']='published'
             self.finish(state,packet)
         else:
             if (role == 'PLANNER' and (title := suggested_title(packet.get('shortTitle')))
@@ -367,11 +380,26 @@ class Pipeline:
                     state['pendingGaps'].append(word)
             before = (len(state['proofs']),len(state.get('candidates',{})),len(state.get('peers',{})))
             prior=review.checkpoint(state)
+            accepted=review.save_decisions(state)
+            examined={}
+            for key,delivered in pending.get('visible',{}).items():
+                node=state['nodes'][key]
+                if node.get('unreviewed') and set(node['unreviewed'])<=set(delivered['facts']):
+                    examined[key]=dict(unreviewed=node.pop('unreviewed'),provisional=node.pop('provisional'))
             start=time.monotonic()
-            want_write = apply_actions(self.book(state),packet,self.desk,progress=preview)
+            shown={r for h in state['history'] for r in h['rawFacts']}
+            if role=='ANALYSIS' and packet.get('nodes'):
+                packet=review.followups(state,packet,guidance)
+            want_write = apply_actions(self.book(state),packet,self.desk,progress=preview,delivered=shown)
             if 'mix' in guidance.get('methods',{}):
                 signals.record_mix(state,before[0])
+            review.review_supplements(state,prior,accepted,examined,shown)
             agenda=state['agenda']=review.changes(state,prior)
+            if role=='ANALYSIS' and state['round']<review.round_limit(self.study):
+                if repairs:=review.repairable_references(state,agenda):
+                    agenda['repairRefs']=repairs
+            if state.get('corrections'):
+                state['history'][-1]['corrections']=state['corrections']
             state['history'][-1].update(toolMs=round((time.monotonic()-start)*1000),changes=agenda)
             if role=='ANALYSIS':
                 parents={v.get('parent') for v in state['nodes'].values()}
@@ -394,20 +422,44 @@ class Pipeline:
             leads=reading_options(state)
             new_lead=after[1]>before[1] and leads
             ready = want_write and not new_lead and not revisit and (role!='PLANNER' or not any(after))
+            if (not any(after) and self.study['sourceMode']=='local' and not state['reports']
+                    and self.study.get('materials')):
+                empty={a['request'].get('id') for a in state['actions'] if 'EMPTY_TABLE' in a['issues']}
+                if all(m['id'] in empty for m in self.study['materials']):
+                    ready=True
             alternate=leads and any(a['round']==state['round'] and a['request'].get('op')=='open'
                                     and a['issues'] for a in state['actions'])
-            correction=correction_for(self.study,state) if role=='PLANNER' and not any(after) else None
+            correction=correction_for(self.study,state) if role=='PLANNER' and not any(after) and not state.get('corrections') else None
+            missed,stalled={},[]
+            if (role=='ANALYSIS' and (ready or no_progress) and not alternate
+                    and state['round']<review.round_limit(self.study)
+                    and not any(h.get('decision') in ('review_contrast','finish_tables') for h in state['history'])):
+                missed=review.missed_contrasts(state,guidance)
+                if no_progress:
+                    stalled=review.stalled_tables(state,guidance)
             if choice:=resolution.pop('askAfterCollection',None):
+                decision='waiting_input'
                 resolution['choices'].append(choice)
                 state.update(status='WAITING_INPUT')
             elif correction and state['round']<review.round_limit(self.study):
+                decision='correct_request'
                 state['correction']=correction
+                self.request(state,'ANALYSIS')
+            elif missed or stalled:
+                decision='review_contrast' if missed else 'finish_tables'
+                if missed:
+                    agenda['unresolved']=missed
+                if stalled:
+                    agenda['finish']=stalled
                 self.request(state,'ANALYSIS')
             elif state['round']>=review.round_limit(self.study) or ready or (no_progress and not alternate and (
                     state.get('correction') or not repairable or state['round']>=3)):
                 if any(not p.get('disputed') for p in state['proofs'].values()):
+                    decision=('round_limit' if state['round']>=review.round_limit(self.study)
+                              else 'ready_to_write' if ready else 'no_progress')
                     self.request(state,'WRITER')
                 else:
+                    decision='no_evidence'
                     if not state['actions'] and not state.get('pendingGaps'):
                         if self.study['sourceMode']=='local':
                             state['pendingGaps']=['仅使用本地资料。请为本题选择可核对的表格、原文或已登记的年报。']
@@ -415,7 +467,9 @@ class Pipeline:
                             state['pendingGaps']=['通用网页搜索未启用。可添加相关原文或表格后再研究。']
                     self.finish(state,{})
             else:
+                decision='correct_branch' if state.get('corrections') else 'read_original' if new_lead or alternate else 'review'
                 self.request(state,'ANALYSIS')
+            state['history'][-1]['decision']=decision
         row=state['history'][-1]
         row['phase']=phase
         durations=timing.setdefault('modelByPhaseMs',{})
@@ -516,7 +570,7 @@ def snapshot(desk,name,body):
             study['discovery']['maximumRequests'] if study['sourceMode']=='public' else 0),
         state=dict(status=state['status'],planning_tree=plan),nodeBoard=board,
         acceptsResponse=False,responseStored=False,revision=digest([state,bound]),
-        diagnostics={k:state[k] for k in ('history','actions','calls','timing','agenda','methodVersion') if k in state})
+        diagnostics={k:state[k] for k in ('history','actions','calls','timing','agenda','methodVersion','releaseStatus') if k in state})
     if archived:
         result['readOnlyReason']='任务使用旧版研究流程，已保留已有资料和进度。如需继续研究，请新建任务。'
     elif state['resolution'].get('choices'):

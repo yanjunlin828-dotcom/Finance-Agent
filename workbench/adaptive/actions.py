@@ -10,7 +10,9 @@ from .scope import QUARTERS
 from finresearch.contracts.metrics import stable_sha256
 
 REASONS.update(BAD_FUNCTION='函数需使用允许的查询或四则运算', BASE='基数非正，不计算增长率',
-               UNITS='单位或明细口径不可合并', BAD_REF='未找到指定的取数结果', BAD_PLAN='未识别该取材动作')
+               UNSUPPORTED_SEARCH='该渠道不支持本题的关键词搜索，未执行检索',
+               UNITS='单位或明细口径不可合并', BAD_REF='引用与本次可核对的资料不匹配', BAD_PLAN='未识别该取材动作',
+               NO_PRODUCT_CELL='未在截止日前的年报中核实该分产品列')
 
 
 def display(p):
@@ -181,6 +183,8 @@ def source_action(reader,desk,node,action):
         company=state.get('peers',{}).get(action.get('ts_code'))
     if kind=='search' and not action.get('ts_code') and not action.get('channel'):
         raise ValueError('BAD_QUERY' if 'tavily' in reader.book.study['discovery'].get('publicSources',[]) else 'SEARCH_DISABLED')
+    if kind=='search' and not company and not action.get('ts_code'):
+        web_material.check_channel(reader.book.study,state,action.get('channel','issuer_sites'))
     if kind=='search' and not action.get('ts_code') and action.get('channel') in ('web','nbs'):
         company=dict(code='公共主题',name='')
     if kind!='open' and not company:
@@ -268,7 +272,65 @@ def peer_cells(state,node):
     return approved | {r for r in refs if shareable(facts[r])}
 
 
-def run_action(book, node, action, reader, desk):
+def shared_observations(state,node,requested,delivered):
+    """Allow explicit citations across branches of the same tree, never up from a child."""
+    if not delivered or not state.get('history'):
+        return set()
+    nodes=state['nodes']
+    def path(key):
+        while key in nodes:
+            yield key
+            key=nodes[key].get('parent')
+    target=list(path(node))
+    if len(target)<2:
+        return set()
+    turn=state['history'][-1]
+    visible=set(turn.get('rawFacts',()))|set(turn.get('summaryFacts',()))|set(turn.get('handoffRefs',()))
+    blocked={r for item in nodes.values() for r in item.get('unreviewed',())}
+    allowed=set()
+    for r in requested:
+        if not isinstance(r,str) or r not in delivered or r not in visible or r in blocked:
+            continue
+        proof=state['proofs'].get(r)
+        if not proof or proof.get('disputed') or proof.get('comparisonOnly'):
+            continue
+        if any(k in blocked or state['proofs'][k].get('disputed') for k in proof.get('inputs',{}).values()):
+            continue
+        for owner in proof['nodes']:
+            origin=list(path(owner))
+            if origin and origin[-1]==target[-1] and node not in origin and owner not in target:
+                allowed.add(r)
+                break
+    return allowed
+
+
+def relative_outlook(state,node,action):
+    """Keep a separately sourced comparison local to its judgment."""
+    from .signals import curve_data_only
+    relative=action.get('relative')
+    text=action['text']
+    if not isinstance(relative,dict):
+        return text
+    selected=set(action['refs'])
+    basis=relative.get('basis')
+    if not isinstance(basis,list) or not all(isinstance(r,str) and r in selected for r in basis):
+        basis=[]
+    if basis and curve_data_only(state['proofs'],basis):
+        basis=[]
+    def part(key):
+        value=relative.get(key)
+        if isinstance(value,str) and set(re.findall(r'\{(S\d+)\}',value))<=selected:
+            return value.strip()
+        return ''
+    scenario=part('scenario')
+    view=part('view') if basis and scenario else ''
+    if state.get('history'):
+        state['history'][-1].setdefault('relative',{})[node]=dict(
+            mode='supported' if view else 'conditional',basis=basis if view else [])
+    return text+view+(scenario or '现有资料还不足以判断相对走势。')
+
+
+def run_action(book, node, action, reader, desk, *, previous=(), delivered=None):
     state = book.state
     kind = action.get('op')
     if kind=='merge':
@@ -315,8 +377,7 @@ def run_action(book, node, action, reader, desk):
         from .industry import panel
         return panel(book,node,action,reader)
     if kind == 'query':
-        q = {k:v for k,v in action.items() if k not in ('op','node','purpose','periods')}
-        requests = [q] if 'periods' not in action else [dict(q,period=p) for p in action['periods']]
+        requests = [{k:v for k,v in action.items() if k not in ('op','node','purpose')}]
     elif kind == 'fetch':
         requests = functions.queries(action['code'], action['args'])
     elif kind == 'compute':
@@ -359,7 +420,13 @@ def run_action(book, node, action, reader, desk):
         if not isinstance(action.get('refs'),list) or not action['refs']:
             raise ValueError('BAD_REF')
         owned=set(target['refs']+inherited(state,node,action['refs']))
-        available=owned|peer_cells(state,node)
+        available=owned|peer_cells(state,node)|shared_observations(state,node,action['refs'],delivered)
+        # A new child may address the very passage its parent just showed the model.
+        # Only the explicit trigger can travel down. Upward transfer still needs adoption.
+        parent=target.get('parent')
+        if parent in state['nodes'] and target.get('basedOn') and state.get('history'):
+            visible=state['history'][-1].get('rawFacts',[])
+            available.update(set(target['basedOn']).intersection(state['nodes'][parent]['refs'],visible))
         if (not isinstance(action.get('text'),str) or not action['text'].strip() or
                 any(r not in available or state['proofs'][r].get('disputed')
                                            for r in action['refs'])):
@@ -367,20 +434,40 @@ def run_action(book, node, action, reader, desk):
         slots=set(re.findall(r'\{(S\d+)\}',action['text']))
         if not slots.issubset(action['refs']):
             raise ValueError('BAD_REF')
+        # Later execution of the read does not put its result into this model reply.
+        pending=review.unseen(state,node,previous,delivered,slots)
+        if pending:
+            target['unreviewed']=pending
+            target['provisional']=dict(text=action['text'],refs=action['refs'])
+            return [],[]
         for ref in action['refs']:
             if ref not in owned:
                 attach(state,node,ref)
-        if target['conclusion']!=action['text'] or set(target['adopted'])!=set(action['refs']):
+        text=relative_outlook(state,node,action)
+        if target['conclusion']!=text or set(target['adopted'])!=set(action['refs']):
             invalidate(state['nodes'],target.get('parent'))
-        target.update(conclusion=str(action['text']), adopted=action['refs'])
+        target.update(conclusion=text, adopted=action['refs'])
         target['issues']=[i for i in target['issues'] if i not in ('AWAIT_CHILD','BAD_REF')]
         return action['refs'], []
     else:
         raise ValueError('BAD_PLAN')
-    if not 0 < len(requests) <= 24:
+    # A query embedded in fetch has exactly the same period semantics as a direct
+    # query. Apply the batch limit after expansion and before the first read.
+    expanded=[]
+    for q in requests:
+        if 'periods' in q:
+            periods=q.pop('periods')
+            if not isinstance(periods,list) or not periods or 'period' in q:
+                raise ValueError('BAD_QUERY')
+            if len(expanded)+len(periods)>24:
+                raise ValueError('LIMIT')
+            expanded.extend(dict(q,period=p) for p in periods)
+        else:
+            expanded.append(q)
+    if not 0 < len(expanded) <= 24:
         raise ValueError('LIMIT')
     refs, issues, batch = [], [], []
-    for q in requests:
+    for q in expanded:
         try:
             batch.append(book.prepare(**q))
         except (KeyError, TypeError, ValueError) as e:
@@ -411,17 +498,75 @@ def run_action(book, node, action, reader, desk):
         refs.extend(remember(state,node,p) for p in proofs)
         issues.extend(errors)
     initial=len(state['nodes'][node]['refs'])
+    # Historical main-business rows have no verifiable release date. Read the dated
+    # filing directly instead of spending a request on an unusable API response.
+    def product(q):
+        api,params,_,_=q
+        return (api=='fina_mainbz' and params['type']=='P' and params['period'].endswith('1231')
+                and (book.study['sourceMode']=='local' or 'cninfo' in book.study['discovery'].get('publicSources',())))
+    filings=[]
+    if book.study.get('historical') or book.study['sourceMode']=='local':
+        filings=[q for q in batch if product(q)]
+        batch=[q for q in batch if not product(q)]
     if batch:
         results=[read(batch[0])]
         if len(batch) > 1:
             with ThreadPoolExecutor(max_workers=4) as pool:
                 results.extend(pool.map(read,batch[1:]))
         observations=[*state['proofs'].values(),*(p for _,(rows,_) in results for p in rows)]
-        for result in results:
-            consume(result)
+        for q,(rows,errors) in results:
+            if product(q) and not rows and errors and set(errors)<={'NO_ROW','EMPTY','DENIED','UNDATED','LOCAL'}:
+                filings.append(q)
+            else:
+                consume((q,(rows,errors)))
+    if filings:
+        found,errors=product_reads(reader,desk,node,filings)
+        refs.extend(found)
+        issues.extend(errors)
     if len(state['nodes'][node]['refs'])!=initial:
         compare(state, node, reader)
     return refs, list(dict.fromkeys(issues))
+
+
+def product_reads(reader,desk,node,requests):
+    from .documents import reconcile
+    state=reader.state
+    target=state['nodes'][node]
+    wanted={}
+    for _,params,_,fields in requests:
+        wanted.setdefault((params['ts_code'],params['period']),set()).update(fields)
+    def available(code,period):
+        cells={rid:p['field'] for rid in target['refs'] if (p:=state['proofs'][rid])['api']=='filing_cell'
+               and p.get('category')=='P' and p['company']==code and p['period']==period and not p.get('disputed')}
+        if 'bz_profit' in wanted[code,period]:
+            from .product_tables import gross_profit
+            for proof in gross_profit(state['proofs'],cells):
+                cells[remember(state,node,proof)]='bz_profit'
+        return cells
+    refs,issues=[],[]
+    for code,period in sorted(wanted,reverse=True):
+        fields=wanted[code,period]
+        reason='NO_PRODUCT_CELL'
+        if reader.book.stopped():
+            return refs,issues+['STOP']
+        if fields-set(available(code,period).values()):
+            action=dict(op='document',year=int(period[:4]),ts_code=code,keywords=['分产品','产品收入'])
+            try:
+                passages,errors=source_action(reader,desk,node,action)
+                refs.extend(passages)
+                if errors:
+                    reason=errors[0]
+                else:
+                    reconcile(state,requested_periods=wanted)
+            except (OSError,ValueError) as exc:
+                reason=str(exc) if str(exc) in REASONS else 'NO_PRODUCT_CELL'
+        cells=available(code,period)
+        refs.extend(r for r,f in cells.items() if f in fields)
+        for field in sorted(fields-set(cells.values())):
+            label=' '.join((code,period[:4],METRICS['fina_mainbz'][field]))
+            target.setdefault('missing',{})[label]=[reason]
+            issues.append(reason)
+    return list(dict.fromkeys(refs)),issues
 
 
 def close_annual_gaps(state):
@@ -434,10 +579,16 @@ def close_annual_gaps(state):
         resolved=set()
         for rid in target['refs']:
             p=state['proofs'][rid]
-            if (p['api']!='filing_cell' or p['field'] not in FIELDS or p.get('disputed')
+            if (p['api']!='filing_cell' or p.get('disputed')
                     or p.get('comparisonOnly') or not p['period'].endswith('1231')):
                 continue
-            label=' '.join((p['company'],p['period'][:4],FIELDS[p['field']][1]))
+            if p['field'] in FIELDS:
+                metric=FIELDS[p['field']][1]
+            elif p.get('category')=='P' and p['field'] in METRICS['fina_mainbz']:
+                metric=METRICS['fina_mainbz'][p['field']]
+            else:
+                continue
+            label=' '.join((p['company'],p['period'][:4],metric))
             if label in missing and 'CONFLICT' not in missing[label]:
                 resolved.update(missing.pop(label))
         for issues in missing.values():
@@ -479,6 +630,30 @@ def reading_options(state):
     return list(dict.fromkeys(options))
 
 
+def search_correction(book,node,action,issues):
+    """One bounded, node-local correction. Never resubmit a failed request here."""
+    from .web_material import search_channels
+    state=book.state
+    if not issues or any(node in h.get('corrections',{}) for h in state.get('history',())):
+        return
+    alternate={'NETWORK','TIMEOUT','DENIED','RATE_LIMIT','NO_RESULTS'}
+    if not set(issues).intersection(alternate|{'UNSUPPORTED_SEARCH','SEARCH_DISABLED','BAD_QUERY'}):
+        return
+    if sum(not c['cached'] for c in book.calls)>=book.study['discovery']['maximumRequests']:
+        return
+    channels=search_channels(book.study,state)
+    if set(issues).intersection(alternate):
+        channels.pop(action.get('channel','issuer_sites'),None)
+    if not action.get('ts_code'):
+        channels={k:v for k,v in channels.items() if k in ('web','nbs')}
+    if action.get('channel')=='web' and state['resolution'].get('kind') not in ('MACRO','BOND'):
+        channels.pop('nbs',None)
+    if channels:
+        state.setdefault('corrections',{})[node]=dict(channels=list(channels),issue=issues[0],
+                                                       failedChannel=action.get('channel'))
+        state['nodes'][node]['correcting']=True
+
+
 def previous_action(state,action):
     op=action.get('op')
     if op not in ('material','compute','document','open','search'):
@@ -492,12 +667,14 @@ def previous_action(state,action):
                  and key(a['request'])==wanted),None)
 
 
-def apply_actions(book, packet, desk, *, progress=None):
+def apply_actions(book, packet, desk, *, progress=None, delivered=None):
     from .public_read import PublicRead, retrieve
     from .documents import reconcile
     reader=PublicRead(book,desk.public_transport or retrieve)
     state = book.state
     previous_nodes = len(state['nodes'])
+    for key in state.pop('corrections',{}):
+        state['nodes'].get(key,{}).pop('correcting',None)
     requested=[]
     for item in (packet.get('nodes') or [])[:16]:
         if isinstance(item,dict) and re.fullmatch(r'[\w-]{1,50}', str(item.get('id',''))) and item.get('title'):
@@ -578,14 +755,20 @@ def apply_actions(book, packet, desk, *, progress=None):
                 reconcile(state)
                 checked=True
             prior=previous_action(state,action)
-            if prior is not None and not prior['issues'] and not any(state['proofs'][r].get('disputed') for r in prior['refs']):
+            if (prior and op=='material' and prior['issues'] and
+                    set(prior['issues'])<={'NO_ROW','EMPTY_TABLE','TOO_MANY_CELLS','BAD_TABLE','UNDATED','LATE'}):
+                # These inputs are bound to an immutable file hash for this task.
+                reused=True
+                issues=prior['issues']
+            elif prior is not None and not prior['issues'] and not any(state['proofs'][r].get('disputed') for r in prior['refs']):
                 reused=True
                 refs,issues=prior['refs'],[]
                 for rid in refs:
                     attach(state,node,rid)
                 reader.matches=prior.get('candidates',[])
             else:
-                refs, issues = run_action(book, node, action, reader, desk)
+                refs, issues = run_action(book,node,action,reader,desk,
+                                          previous=previous_refs[node],delivered=delivered)
         except (ValueError, TypeError, KeyError, SyntaxError, ArithmeticError, RecursionError, OSError, AttributeError) as e:
             issues = [str(e) if str(e) in REASONS else 'BAD_QUERY']
         reads=book.calls[first_call:]
@@ -594,6 +777,15 @@ def apply_actions(book, packet, desk, *, progress=None):
             round=state['round'], version=functions.VERSION, milliseconds=round((time.monotonic()-start)*1000)))
         if node in state['nodes']:
             target = state['nodes'][node]
+            if op=='conclude' and refs and target['conclusion']!=action.get('text'):
+                state['actions'][-1]['acceptedText']=target['conclusion']
+            if op=='search' and issues:
+                search_correction(book,node,action,issues)
+            if (not issues and (refs or reader.matches)) or op=='gap':
+                state.get('corrections',{}).pop(node,None)
+                target.pop('correcting',None)
+            if not issues and (reader.matches or refs) and op in ('search','open','series','document'):
+                target['issues']=[i for i in target['issues'] if i not in ('UNSUPPORTED_SEARCH','SEARCH_DISABLED')]
             if progress and phase:
                 progress.working(node,'gap' if issues else 'collected' if phase=='collect' else 'checked')
             if not issues and refs and op in ('query','fetch','compute','document','material','open','series','scenario','panel','performance','reuse'):

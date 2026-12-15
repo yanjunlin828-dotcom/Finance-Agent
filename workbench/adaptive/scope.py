@@ -10,6 +10,7 @@ from . import rates
 
 ISSUER = re.compile(r'(?<!\d)\d{6}(?:\.[A-Z]{2})?(?!\d)|股票|股价|个股|股息|股东|财报|年报|营收|利润|盈利|现金流|归母|上市公司|收盘价|主营|分产品|分红|毛利率|净利率|股份|可比企业|市盈率|市净率|复权|股本|季报|中报|收入构成|营业收入|季度收入|年度收入|业绩|主要产品|竞争对手')
 MACRO = re.compile(r'宏观|PMI|CPI|GDP|通胀|物价|社融|制造业需求|采购经理',re.I)
+COMPANY_GROUP = re.compile(r'(?:这|那|上述|以上)?(?:[一二两三四五六七八九十几多\d]+家(?:上市)?|些)(?:公司|企业)')
 
 
 def needs_directory(study,registered):
@@ -17,6 +18,7 @@ def needs_directory(study,registered):
         return False
     text=study['question']
     return (study['kind']=='DISCOVERY' or bool(ISSUER.search(text)) or
+            bool(COMPANY_GROUP.search(text) and re.search('、|以及|和|与|跟|比较|对比',text)) or
             any(r['name'] in text for r in registered))
 
 
@@ -81,7 +83,7 @@ def mandate(body):
         kind='GOLD'
     elif re.search('行业|银行股|板块|产业链|企业整体|企业(?:这|近|过去|最近|表现|情况)|设备企业',text):
         kind='INDUSTRY'
-    elif ISSUER.search(text) or re.search('公司|同行|公告|.{2,12}的产品|做什么的',text):
+    elif ISSUER.search(text) or re.search('公司|同行|公告|.{2,12}的产品|做什么的|经营(?:表现|情况|增长|质量)',text):
         kind='DISCOVERY'
     elif re.search('对比.{2,8}[和与].{2,8}$',text) and not re.search('指南|条款|文件|版本|政策|渠道|网页|网站|表格',text):
         kind='DISCOVERY'
@@ -164,6 +166,10 @@ def unmatched_companions(text,mentions):
         candidates=[]
         for part in parts:
             name=re.sub(r'^(?:请|帮我|比较|对比|分析|一下|未上市的|上市的|看看|\s)+','',part)
+            # Bound an issuer before a collective description or time window. A longer
+            # unmatched name (e.g. 比亚迪电子) must still block a partial ticker match.
+            name=COMPANY_GROUP.split(name,1)[0]
+            name=re.split(r'(?:过去|近)[一二两三四五六七八九十几\d]+(?:个)?(?:年|月|季度)',name)[0]
             name=re.split(r'[,，的在（(]|20\d{2}年?|去年|今年|最近|谁|哪家|相比|表现|营收|股价|(?:合并|归母|扣非)?净?利润|现金流|各自|最新|近两|分别|之间|哪个|有什么|有何|业绩',name)[0].strip()
             candidates.append(name)
         if not any(name in mentions for name in candidates):

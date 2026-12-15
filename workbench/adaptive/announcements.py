@@ -33,7 +33,8 @@ def search(reader,node,company,action,words):
     topics={'业绩预告','更正','业绩快报','第一季度报告','第三季度报告','半年度报告','年度报告',
             '投资者关系活动记录','回购','权益分派','利润分配','重大合同','发行','募集说明书','兑付','付息',
             '问询函','回复','重组','收购','风险提示','募集资金','股份变动','关联交易','对外担保'}
-    if term not in topics and term not in study['question']:
+    topic=re.sub(r'^20\d\d\s*年\s*','',term)
+    if term not in topics and topic not in topics and term not in study['question']:
         raise ValueError('BAD_QUERY')
     org=issuer_id(reader,node,company)
     code=company['code'][:6]

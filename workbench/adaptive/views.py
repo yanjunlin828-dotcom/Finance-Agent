@@ -27,7 +27,7 @@ def events(state):
         op=request.get('op')
         step=action['round']
         if op=='conclude':
-            if not action['issues'] and request.get('text')==nodes[key].get('conclusion') and nodes[key]['adopted']:
+            if not action['issues'] and action.get('acceptedText',request.get('text'))==nodes[key].get('conclusion') and nodes[key]['adopted']:
                 groups[key,'decision']=dict(round=step,node=key,kind='decision')
             continue
         if op=='gap':
@@ -45,6 +45,25 @@ def events(state):
                     event['sources'].append(label)
     items.extend(groups.values())
     return sorted(items,key=lambda item:item['round'])
+
+
+def followup_effect(nodes,n):
+    """Report actual shared citations, without attributing a change of mind."""
+    parent=nodes.get(n.get('parent'))
+    if not parent or n.get('introduced',0)<=1 or not (n.get('reason') or n.get('basedOn')):
+        return
+    if n.get('gap') and not n['adopted']:
+        return '这次追问仍有缺口，不能据此确认上一级判断。'
+    if not parent['adopted'] or not n['adopted']:
+        return
+    fresh=set(n['adopted'])-set(n.get('basedOn',[]))
+    if fresh.intersection(parent['adopted']):
+        return '上一级判断引用了这次追问核实的资料。'
+    if not fresh:
+        if set(n['adopted']).intersection(parent['adopted']):
+            return '上一级判断也引用了这次追问复核的原有资料。'
+        return '上一级判断未直接引用这次追问复核的原有资料。'
+    return '上一级判断未直接引用这次追问的新资料。'
 
 
 def project(state, study):
@@ -74,7 +93,7 @@ def project(state, study):
     # One model turn sees the whole batch. A parent can use its children's
     # decisions only after they have evidence or a recorded limitation.
     if (state.get('pending') or {}).get('identity',{}).get('role')=='ANALYSIS':
-        board['analysisNodes'] = frontier(nodes)
+        board['analysisNodes'] = list(dict.fromkeys(frontier(nodes)+list(state.get('agenda',{}).get('unresolved',{}))))
     for node,n in nodes.items():
         root = root_for(nodes,node)
         refs = list(dict.fromkeys(r for r in n['refs']+n.get('inherited',[]) if not facts[r].get('disputed')))
@@ -83,7 +102,7 @@ def project(state, study):
         shape = trees.setdefault(root,dict(root_id=root,answer_item_id=root,nodes=[]))
         sample=state.get('sector') if any(a['node']==node and a['request'].get('op')=='panel' for a in state['actions']) else None
         shape['nodes'].append(dict(id=node,question=n['title'],check=n['check'],
-            introduced=n.get('introduced'),
+            introduced=n.get('introduced'),effect=followup_effect(nodes,n),
             **{k:display_text(n[k],facts) for k in ('impact','weakens','reason') if n.get(k)},
             basedOn=[r for r in n.get('basedOn',[]) if r in facts and not facts[r].get('disputed')],
             sample=sample and [dict(name=r['name'],code=r['code'],status=r['status'],reason=r['reason'],
@@ -100,6 +119,20 @@ def project(state, study):
         if n.get('conclusion') or n['issues'] or state['status']=='PUBLISHED':
             limits = limitations(n)
             conclusion = display_text(n.get('conclusion',''),facts)
+            label=None
+            if not conclusion and 'BAD_REF' in n['issues']:
+                label='引用未核准' if state['status']=='PUBLISHED' else '核对引用'
+                conclusion='引用与可核对的资料不匹配，未采纳这项判断。'
+            elif not conclusion and 'AWAIT_CHILD' in n['issues']:
+                label='子结论待核实' if state['status']=='PUBLISHED' else '等待子结论'
+                conclusion='部分子问题还没有可用判断，未完成汇总。'
+            elif n.get('missing') and limits:
+                label='部分资料缺失' if refs else '资料不足'
+                if not conclusion:
+                    conclusion='。'.join(limits)
+            elif not conclusion and n.get('gap'):
+                label='证据不足'
+                conclusion=n['gap']
             if not conclusion and refs:
                 available = [facts[r] for r in refs if r in n['adopted'] and facts[r].get('display')]
                 if available:
@@ -108,7 +141,7 @@ def project(state, study):
                 else:
                     conclusion = '可查看相关资料，尚无独立判断。'
             versions.append(dict(itemId=root,nodeId=node,companyId=company, proofId=node,inputRevision=state['round'],
-                hasConclusion=bool(n.get('conclusion')),
+                hasConclusion=bool(n.get('conclusion')),statusLabel=label,
                 status='LIMITED' if limits or not refs else 'ANSWERED',
                 conclusion=conclusion or '。'.join(limits) or '。'.join(state.get('pendingGaps',[])) or '未找到可核对的资料',
                 limitations=limits, sources=[dict(recordId=r,version=1) for r in (n['adopted'] or refs)]))

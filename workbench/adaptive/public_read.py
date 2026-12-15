@@ -99,7 +99,9 @@ class PublicRead:
             if url in seen:
                 raise ValueError('BAD_LINK')
             seen.add(url)
-            key=stable_sha256([channel,url,data])
+            # Anonymous GETs share immutable bytes in this task. Each reader still
+            # verifies the returned document under its own scope and date rules.
+            key=stable_sha256(['GET',url,limit] if data is None else [channel,url,data,limit])
             meta=self.base/(key+'.json')
             body=self.base/(key+'.bin')
             prior=next((x for x in self.book.calls if x.get('sourceKey')==key),None)

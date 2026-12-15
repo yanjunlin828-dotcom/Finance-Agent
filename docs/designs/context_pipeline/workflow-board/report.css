@@ -120,4 +120,7 @@ summary { color: var(--blue); cursor: pointer; }
 .evidence-body .question-link:hover {text-decoration:underline}
 .evidence-body :is(.source-reason,.source-limit) {font-size:13px;line-height:1.8;color:var(--soft);border-left:2px solid #c3d8ee;padding-left:10px;margin-bottom:16px}
 .evidence-body .source-limit {color:#784719;border-color:#d9a065}
+.sentence-sources {display:flex;flex-wrap:wrap;gap:4px;margin:0 0 14px}
+.sentence-sources button {font-size:13px;padding:6px 9px;background:none;border:0;border-radius:5px;color:var(--soft)}
+.sentence-sources button:hover,.sentence-sources button[aria-pressed=true] {background:#edf4fd;color:var(--blue)}
 @media(max-width:760px){.passage-tools {font-size:13px;min-height:38px}.passage-tools :is(button,a) {padding-block:8px}}
